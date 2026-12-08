@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Papyrus"
 include(":app")
+include(":desktop")

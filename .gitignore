@@ -3,6 +3,7 @@
 .kotlin/
 build/
 app/build/
+desktop/build/
 
 # Local environment
 local.properties
@@ -10,7 +11,8 @@ local.properties
 *.iml
 .DS_Store
 
-# Built APKs (Papyrus.apk exceeds GitHub's 100 MB file limit)
+# Built APKs & Desktop JARs
 *.apk
 *.aab
+*.jar
 lithium.apk

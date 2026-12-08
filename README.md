@@ -46,6 +46,7 @@
 Papyrus/
 ├── app/                   # Android Jetpack Compose application (minSdk 28, compileSdk 36)
 │   └── src/main/assets/   # Indexed WordNet SQLite dictionary (papyrus_dict.db) & offline KaTeX
+├── desktop/               # Linux Compose for Desktop application (Arch, Debian, Ubuntu, etc.)
 ├── apps-script/
 │   ├── Code.gs            # Security-hardened Google Apps Script Web App backend
 │   └── README.md          # Deployment & Root User setup instructions
@@ -72,8 +73,37 @@ gradle assembleMinified -x lintVitalAnalyzeMinified -x lintVitalReportMinified -
 ```
 
 Install onto a connected Android 9+ device:
+- **Prebuilt APK**: Download `Papyrus-Lite.apk` from the [GitHub Releases](https://github.com/ruru-devs/Papyrus/releases) page.
 ```bash
-adb install -r Papyrus.apk
-# or the minified build:
 adb install -r Papyrus-Lite.apk
 ```
+
+---
+
+## Linux Installation (Arch, Debian/Ubuntu, Fedora, etc.)
+
+### Prerequisites
+Install Java 21+:
+- **Arch Linux**: `sudo pacman -S jdk21-openjdk`
+- **Debian / Ubuntu**: `sudo apt install openjdk-21-jdk`
+- **Fedora**: `sudo dnf install java-21-openjdk`
+
+### Build & Run
+```bash
+# Build a self-contained runnable JAR
+gradle :desktop:packageUberJarForCurrentOs
+
+# Run Papyrus on Linux
+java -jar desktop/build/compose/jars/Papyrus-linux-x64-0.1.1.jar
+```
+
+Optional native Linux packages:
+```bash
+# Debian / Ubuntu .deb package
+gradle :desktop:packageDeb
+
+# Portable AppImage
+gradle :desktop:packageAppImage
+```
+
+Linux user data, `.papyrus` companion archives, and the offline WordNet dictionary are stored in `~/.local/share/papyrus/`.
