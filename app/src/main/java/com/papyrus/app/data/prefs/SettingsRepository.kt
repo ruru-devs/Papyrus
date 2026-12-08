@@ -49,9 +49,8 @@ class SettingsRepository(private val context: Context) {
     }
 
     val authSessionFlow: Flow<AuthSession> = context.dataStore.data.map { prefs ->
-        val storedUrl = prefs[Keys.SERVER_URL].orEmpty()
         AuthSession(
-            serverUrl = storedUrl.ifBlank { com.papyrus.app.AppContainer.DEFAULT_SERVER_URL },
+            serverUrl = com.papyrus.app.AppContainer.DEFAULT_SERVER_URL,
             token = prefs[Keys.AUTH_TOKEN].orEmpty(),
             username = prefs[Keys.AUTH_USER].orEmpty(),
             role = prefs[Keys.AUTH_ROLE] ?: "user",

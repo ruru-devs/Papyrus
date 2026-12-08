@@ -17,8 +17,8 @@ import kotlinx.coroutines.SupervisorJob
 
 class AppContainer(val context: Context) {
     companion object {
-        // Set your deployed Google Apps Script Web App URL here before shipping
-        const val DEFAULT_SERVER_URL = ""
+        const val DEFAULT_SERVER_URL =
+            "https://script.google.com/macros/s/AKfycbyt-X9Z7QIhIV5SIGa0yP95v706DYxgoScxh-vx_biHK6i_Suuy4THupT5efTjILLD7/exec"
     }
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

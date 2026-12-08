@@ -6,9 +6,9 @@
 
 ## Core Principles
 - **Never modifies source documents** — all highlights, notes, bookmarks, quotes, and voice recordings live in app-private `.papyrus` companion packages.
-- **100% offline reading & private annotations** — no account or server URL is required to read or annotate locally.
+- **100% offline reading & private annotations** — no account is required to read, annotate, or use the offline English dictionary.
 - **Private by default** — private notes never leave your device; only items you explicitly share to a reading group or friend chat are transmitted.
-- **Minimal server** — optional Google Apps Script web app backed by your own Google Sheet, Google Drive, and `CacheService`.
+- **Minimal server** — Google Apps Script web app backed by a private Google Sheet, Google Drive, and `CacheService`.
 
 ---
 
@@ -16,26 +16,27 @@
 - **Three Document Formats**:
   - **EPUB** via [Readium Kotlin Toolkit](https://github.com/readium/kotlin-toolkit) (`3.1.2`)
   - **PDF** (text-based PDFs) via Android `PdfRenderer` + `pdfbox-android` word bounding boxes, custom highlight overlays, zoom, margin cropping, fit modes, and colour filters
-  - **Markdown** via `commonmark-java` with styled HTML, highlights, and JS tap/selection bridge
-- **Calm Reader Experience**:
+  - **Markdown** via `commonmark-java` (`escapeHtml(true)` + CSP) with styled HTML, highlights, and JS tap/selection bridge
+- **Lithium-Inspired Immersive Reader**:
   - Default **Dark (AMOLED)** theme, plus **Paper White**, **Sepia**, and **Custom** themes
   - Paginated & vertical scroll modes, font choices (*Georgia*, *Times New Roman*, *Garamond*, *Sans*, *Arial*, *Monospace*), size, line/paragraph spacing, margins, and alignment
-  - Controls stay hidden until you tap the page
+  - All reader bars stay hidden until you tap the page; selecting text pops up instant actions (multi-colour highlights with tap-same-colour de-highlight, Note, Voice, Quote, Define)
+  - In-reader **Table of Contents / Chapters**, **Bookmarks**, and **Highlights** drawer (swipe from left edge or tap TOC icon)
 - **Companion `.papyrus` Packages**:
-  - One `.papyrus` ZIP container per document in `filesDir/papyrus_data/` (`manifest.json`, `annotations.json`, `quotes.json`, `bookmarks.json`, `backlinks.json`, `voice/*.m4a`)
+  - One `.papyrus` ZIP container per document in `filesDir/papyrus_data/` (`manifest.json`, `annotations.json`, `quotes.json`, `bookmarks.json`, `backlinks.json`, `voice/*.m4a`) with path-traversal protection
   - Reading positions saved separately in `filesDir/papyrus_positions/` so page turns never rewrite the `.papyrus` archive
   - Full backup export/import and Room index rebuild from `.papyrus` files
-- **Knowledge & Retrieval**:
+- **Knowledge, Offline WordNet Dictionary & Retrieval**:
+  - Built-in **WordNet 3.0 SQLite dictionary** (`assets/papyrus_dict.db`, ~77,400 words / ~85,000 POS entries) queried on demand without loading into RAM at startup, plus Google Search fallback
   - Multi-colour highlights, text notes, voice notes (mono AAC `.m4a`, ~32 kbps, 2 min / 500 KB max), and bookmarks
   - **Quote Vault** with document/tag/category filters, **Backlinks**, and **Cross-Book Graph View**
   - Room FTS4 full-text search across current document, library, quotes, notes, and bookmarks
-  - Offline **Dictionary** popup on selection + Google Search fallback
   - **Statistics** tracking active reading time (excluding idle periods > 60s), streaks, reading speed, and 28-day calendar
-- **Optional Shared Reading & Chat**:
-  - Email OTP sign-up/reset (`MailApp` + hashed `CacheService`), friends, and per-document reading groups
-  - Shared note dots (`•`, `••`, `•••`) with `>= 48dp` touch targets, comments, and spoiler covers for passages ahead of your furthest position
+- **Account, Shared Reading & Ephemeral Chat**:
+  - Dedicated **Account** drawer section for email OTP sign-up/reset and sign-in (with pre-OTP password validation and hardcoded backend URL)
+  - Friends & per-document reading groups with `LockService`-guarded delta sync, shared-note dots (`•`, `••`, `•••`) with `>= 48dp` touch targets, comments, and spoiler covers
   - Ephemeral 1:1 relayed chat in `CacheService` (never written to Drive or Sheets)
-  - Server-verified **Root Panel** for group/account recovery
+  - Server-verified **Root Panel** for inspecting groups, removing items, restoring Drive backups, and managing accounts
 
 ---
 
@@ -43,8 +44,9 @@
 ```text
 Papyrus/
 ├── app/                   # Android Jetpack Compose application (minSdk 28, compileSdk 36)
+│   └── src/main/assets/   # Pre-populated indexed WordNet SQLite dictionary (papyrus_dict.db)
 ├── apps-script/
-│   ├── Code.gs            # Google Apps Script Web App backend
+│   ├── Code.gs            # Security-hardened Google Apps Script Web App backend
 │   └── README.md          # Deployment & Root User setup instructions
 ├── gradle/                # Version catalog (libs.versions.toml)
 └── Papyrus Project Brief.md
@@ -61,16 +63,16 @@ export ANDROID_HOME=/home/Rurushu/Android/Sdk
 # Run unit tests
 gradle testDebugUnitTest
 
-# Build debug APK
+# Build normal APK (Papyrus.apk)
 gradle assembleDebug
 
-# Build minified & resource-shrunk APK
+# Build minified & resource-shrunk APK (Papyrus-Lite.apk)
 gradle assembleLite -x lintVitalAnalyzeLite -x lintVitalReportLite -x lintVitalLite
 ```
 
 Install onto a connected Android 9+ device:
 ```bash
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r Papyrus.apk
+# or the minified build:
+adb install -r Papyrus-Lite.apk
 ```
-
-To enable optional Friends, Groups, and Chat, deploy [`apps-script/Code.gs`](apps-script/Code.gs) following [`apps-script/README.md`](apps-script/README.md) and set the Web App URL in **Settings → Apps Script Server**.

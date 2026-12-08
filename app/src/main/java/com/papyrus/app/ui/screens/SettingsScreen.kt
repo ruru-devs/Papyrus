@@ -31,8 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.papyrus.app.AppContainer
-import com.papyrus.app.data.prefs.AuthSession
-import com.papyrus.app.engine.dictionary.DictionaryEngine
 import com.papyrus.app.model.ReaderPreferences
 import com.papyrus.app.model.ThemePreset
 import kotlinx.coroutines.launch
@@ -46,11 +44,9 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
-    val auth by container.settings.authSessionFlow.collectAsState(initial = AuthSession())
     val prefs by container.settings.readerPreferencesFlow.collectAsState(initial = ReaderPreferences())
     val folders by container.settings.folderUrisFlow.collectAsState(initial = emptySet())
 
-    var serverUrl by remember(auth.serverUrl) { mutableStateOf(auth.serverUrl) }
     var customBgHex by remember(prefs.customBackgroundHex) { mutableStateOf("%06X".format(0xFFFFFF and prefs.customBackgroundHex.toInt())) }
     var customTextHex by remember(prefs.customTextHex) { mutableStateOf("%06X".format(0xFFFFFF and prefs.customTextHex.toInt())) }
 
@@ -76,16 +72,6 @@ fun SettingsScreen(
         }
     }
 
-    val dictImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
-                DictionaryEngine.loadExternalEntries(content)
-                snackbar.showSnackbar("Loaded offline dictionary wordlist.")
-            }
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -94,25 +80,6 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text("Settings", style = MaterialTheme.typography.headlineSmall)
-
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Apps Script Server", style = MaterialTheme.typography.titleMedium)
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Web App URL") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                Button(onClick = {
-                    scope.launch {
-                        container.settings.setServerUrl(serverUrl)
-                        snackbar.showSnackbar("Server URL saved")
-                    }
-                }) { Text("Save URL") }
-            }
-        }
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -132,8 +99,8 @@ fun SettingsScreen(
                         OutlinedTextField(value = customTextHex, onValueChange = { customTextHex = it }, label = { Text("Text Hex") }, modifier = Modifier.weight(1f), singleLine = true)
                     }
                     OutlinedButton(onClick = {
-                        val bg = customBgHex.toLongOrNull(16) ?: 0xFBF9F5L
-                        val fg = customTextHex.toLongOrNull(16) ?: 0x1F2328L
+                        val bg = customBgHex.toLongOrNull(16) ?: 0x121212L
+                        val fg = customTextHex.toLongOrNull(16) ?: 0xE5E7EBL
                         scope.launch {
                             container.settings.updateReaderPreferences { it.copy(customBackgroundHex = bg, customTextHex = fg) }
                             snackbar.showSnackbar("Custom colors saved")
@@ -177,11 +144,8 @@ fun SettingsScreen(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Offline Dictionary & Diagnostics", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { dictImportLauncher.launch(arrayOf("text/*")) }) { Text("Import TSV Wordlist") }
-                    OutlinedButton(onClick = onOpenPrototypeLab) { Text("Phase 0 Prototype Lab") }
-                }
+                Text("Diagnostics", style = MaterialTheme.typography.titleMedium)
+                OutlinedButton(onClick = onOpenPrototypeLab) { Text("Phase 0 Prototype Lab") }
             }
         }
 

@@ -78,8 +78,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 
 @Composable
-fun FriendsScreen(container: AppContainer) {
-    val context = LocalContext.current
+fun FriendsScreen(
+    container: AppContainer,
+    onGoToAccount: () -> Unit = {}
+) {
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val json = remember { Json { ignoreUnknownKeys = true } }
@@ -87,7 +89,7 @@ fun FriendsScreen(container: AppContainer) {
     val auth by container.settings.authSessionFlow.collectAsState(initial = AuthSession())
     val docs by container.db.documentDao().observeAll().collectAsState(initial = emptyList())
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0=Friends, 1=Groups, 2=Chat, 3=Account
+    var selectedTab by remember { mutableIntStateOf(0) } // 0=Friends, 1=Groups, 2=Chat
     var friends by remember { mutableStateOf<List<FriendInfo>>(emptyList()) }
     var incomingReqs by remember { mutableStateOf<List<FriendInfo>>(emptyList()) }
     var outgoingReqs by remember { mutableStateOf<List<FriendInfo>>(emptyList()) }
@@ -137,17 +139,23 @@ fun FriendsScreen(container: AppContainer) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (!auth.isSignedIn) {
-            AccountAuthPanel(
-                container = container,
-                auth = auth,
-                onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
-            )
+            Column(
+                modifier = Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("Sign in to connect with friends", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Reading and private annotations work offline. Open Account in the drawer to sign in or create an account.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(onClick = onGoToAccount) { Text("Go to Account") }
+            }
         } else {
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Friends") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Groups") })
                 Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Chat") })
-                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Account") })
             }
 
             when (selectedTab) {
@@ -260,207 +268,9 @@ fun FriendsScreen(container: AppContainer) {
                         onMessage = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
                     )
                 }
-
-                3 -> {
-                    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-                        if (uri != null) {
-                            scope.launch {
-                                val bmp = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
-                                if (bmp != null) {
-                                    val scaled = Bitmap.createScaledBitmap(bmp, 96, 96, true)
-                                    val baos = ByteArrayOutputStream()
-                                    scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
-                                    val b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
-                                    val res = container.appsScriptClient.updateProfile(auth.serverUrl, auth.token, b64)
-                                    if (res.ok) {
-                                        container.settings.setAuthSession(auth.token, auth.username, auth.role, b64)
-                                        snackbar.showSnackbar("Avatar updated")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            AvatarCircle(auth.avatarBase64, sizeDp = 56)
-                            Column {
-                                Text(auth.username, style = MaterialTheme.typography.titleLarge)
-                                Text("Role: ${auth.role}", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        Button(onClick = { avatarPicker.launch("image/*") }) { Text("Change Profile Picture") }
-                        OutlinedButton(onClick = {
-                            scope.launch {
-                                container.appsScriptClient.logout(auth.serverUrl, auth.token)
-                                container.settings.clearAuthSession()
-                            }
-                        }) { Text("Sign Out") }
-                    }
-                }
             }
         }
         SnackbarHost(snackbar)
-    }
-}
-
-@Composable
-private fun AccountAuthPanel(
-    container: AppContainer,
-    auth: AuthSession,
-    onMessage: (String) -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var mode by remember { mutableStateOf("login") } // login | signup | reset
-    var serverUrl by remember(auth.serverUrl) { mutableStateOf(auth.serverUrl) }
-    var username by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var otpCode by remember { mutableStateOf("") }
-    var otpRequested by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Text("Papyrus Account", style = MaterialTheme.typography.headlineSmall)
-        Text(
-            "Reading and private notes stay offline without an account. Sign in only for Friends, Groups, and Chat.",
-            style = MaterialTheme.typography.bodySmall
-        )
-        OutlinedTextField(
-            value = serverUrl,
-            onValueChange = { serverUrl = it },
-            label = { Text("Apps Script Web App URL") },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = mode == "login", onClick = { mode = "login"; otpRequested = false }, label = { Text("Sign In") })
-            FilterChip(selected = mode == "signup", onClick = { mode = "signup"; otpRequested = false }, label = { Text("Create Account") })
-            FilterChip(selected = mode == "reset", onClick = { mode = "reset"; otpRequested = false }, label = { Text("Forgot Password") })
-        }
-
-        if (mode == "login") {
-            OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Username") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            Button(onClick = {
-                scope.launch {
-                    container.settings.setServerUrl(serverUrl)
-                    val res = container.appsScriptClient.login(serverUrl, username.trim(), password)
-                    if (res.ok && res.data != null) {
-                        val tok = res.data["token"]?.jsonPrimitive?.content.orEmpty()
-                        val uObj = res.data["user"]?.jsonObject
-                        val uName = uObj?.get("username")?.jsonPrimitive?.content ?: username.trim()
-                        val role = uObj?.get("role")?.jsonPrimitive?.content ?: "user"
-                        val avatar = uObj?.get("avatarBase64")?.jsonPrimitive?.content.orEmpty()
-                        container.settings.setAuthSession(tok, uName, role, avatar)
-                    } else {
-                        onMessage(res.message ?: res.errorCode ?: "Sign in failed")
-                    }
-                }
-            }) { Text("Sign In") }
-        } else if (mode == "signup") {
-            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email (never shown to others)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedTextField(value = username, onValueChange = { username = it }, label = { Text("Unique Username") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            OutlinedTextField(
-                value = password,
-                onValueChange = { password = it },
-                label = { Text("Password (min 8 chars)") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-            if (!otpRequested) {
-                Button(onClick = {
-                    scope.launch {
-                        container.settings.setServerUrl(serverUrl)
-                        val res = container.appsScriptClient.requestSignupOtp(serverUrl, email.trim(), username.trim())
-                        if (res.ok) {
-                            otpRequested = true
-                            onMessage("6-digit OTP sent to your email (expires in 10 min).")
-                        } else {
-                            onMessage(res.message ?: res.errorCode ?: "OTP failed")
-                        }
-                    }
-                }) { Text("Send 6-Digit OTP") }
-            } else {
-                OutlinedTextField(value = otpCode, onValueChange = { otpCode = it }, label = { Text("6-Digit OTP") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        scope.launch {
-                            val res = container.appsScriptClient.verifySignup(serverUrl, email.trim(), username.trim(), password, otpCode.trim())
-                            if (res.ok && res.data != null) {
-                                val tok = res.data["token"]?.jsonPrimitive?.content.orEmpty()
-                                val uObj = res.data["user"]?.jsonObject
-                                val uName = uObj?.get("username")?.jsonPrimitive?.content ?: username.trim()
-                                container.settings.setAuthSession(tok, uName, "user", "")
-                            } else {
-                                onMessage(res.message ?: res.errorCode ?: "Verification failed")
-                            }
-                        }
-                    }) { Text("Verify & Create") }
-                    OutlinedButton(onClick = {
-                        scope.launch {
-                            val res = container.appsScriptClient.requestSignupOtp(serverUrl, email.trim(), username.trim())
-                            onMessage(if (res.ok) "OTP resent" else res.message ?: "Cooldown active")
-                        }
-                    }) { Text("Resend") }
-                }
-            }
-        } else {
-            OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Account Email") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-            if (!otpRequested) {
-                Button(onClick = {
-                    scope.launch {
-                        container.settings.setServerUrl(serverUrl)
-                        val res = container.appsScriptClient.requestResetOtp(serverUrl, email.trim())
-                        if (res.ok) {
-                            otpRequested = true
-                            onMessage("Password reset code sent.")
-                        } else {
-                            onMessage(res.message ?: "Reset OTP failed")
-                        }
-                    }
-                }) { Text("Send Reset Code") }
-            } else {
-                OutlinedTextField(value = otpCode, onValueChange = { otpCode = it }, label = { Text("6-Digit OTP") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("New Password") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                Button(onClick = {
-                    scope.launch {
-                        val res = container.appsScriptClient.verifyResetPassword(serverUrl, email.trim(), otpCode.trim(), password)
-                        if (res.ok) {
-                            mode = "login"
-                            otpRequested = false
-                            onMessage("Password reset; existing sessions signed out.")
-                        } else {
-                            onMessage(res.message ?: "Reset failed")
-                        }
-                    }
-                }) { Text("Reset Password") }
-            }
-        }
     }
 }
 

@@ -8,6 +8,7 @@ import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -40,6 +41,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -57,13 +59,17 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -71,8 +77,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -149,11 +158,29 @@ import org.readium.r2.navigator.epub.EpubNavigatorFragment
 import org.readium.r2.navigator.input.InputListener
 import org.readium.r2.navigator.input.TapEvent
 import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Link
 import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
 import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
+
+private data class ReaderTocItem(
+    val id: String,
+    val title: String,
+    val level: Int,
+    val epubLink: Link? = null,
+    val pdfPage: Int? = null,
+    val mdProgression: Double? = null
+)
+
+private data class ReaderJumpTarget(
+    val nonce: Long = System.currentTimeMillis(),
+    val epubLink: Link? = null,
+    val epubLocatorJson: String? = null,
+    val pdfPage: Int? = null,
+    val mdProgression: Double? = null
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalReadiumApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -189,6 +216,13 @@ fun ReaderScreen(
 
     val annotations by container.db.annotationDao().observeForDoc(docId).collectAsState(initial = emptyList())
     val decodedAnnotations = remember(annotations) { annotations.map { it.toModel(json) } }
+    val bookmarksRaw by container.db.bookmarkDao().observeForDoc(docId).collectAsState(initial = emptyList())
+    val decodedBookmarks = remember(bookmarksRaw) { bookmarksRaw.map { it.toModel(json) } }
+
+    val tocDrawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    var tocTab by remember { mutableIntStateOf(0) }
+    var tocItems by remember(docId) { mutableStateOf<List<ReaderTocItem>>(emptyList()) }
+    var jumpTarget by remember { mutableStateOf<ReaderJumpTarget?>(null) }
 
     val groupsForDoc by container.db.groupDao()
         .observeForDoc(docId, docMeta?.contentHash.orEmpty())
@@ -441,6 +475,167 @@ fun ReaderScreen(
 
     val unplacedCount = remember(decodedAnnotations) { decodedAnnotations.count { !it.deleted && it.isUnplaced } }
 
+    BackHandler(enabled = tocDrawerState.isOpen) {
+        scope.launch { tocDrawerState.close() }
+    }
+
+    ModalNavigationDrawer(
+        drawerState = tocDrawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                Text(
+                    doc.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                )
+                TabRow(selectedTabIndex = tocTab) {
+                    Tab(selected = tocTab == 0, onClick = { tocTab = 0 }, text = { Text("Chapters") })
+                    Tab(selected = tocTab == 1, onClick = { tocTab = 1 }, text = { Text("Bookmarks") })
+                    Tab(selected = tocTab == 2, onClick = { tocTab = 2 }, text = { Text("Highlights") })
+                }
+                HorizontalDivider()
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    when (tocTab) {
+                        0 -> {
+                            if (tocItems.isEmpty()) {
+                                item {
+                                    Text("No chapters found in this document.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                                }
+                            } else {
+                                items(tocItems, key = { it.id }) { item ->
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = (item.level * 12).dp)
+                                            .clickable {
+                                                jumpTarget = ReaderJumpTarget(
+                                                    epubLink = item.epubLink,
+                                                    pdfPage = item.pdfPage,
+                                                    mdProgression = item.mdProgression
+                                                )
+                                                scope.launch { tocDrawerState.close() }
+                                            }
+                                    ) {
+                                        Text(
+                                            item.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.padding(12.dp),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        1 -> {
+                            if (decodedBookmarks.isEmpty()) {
+                                item {
+                                    Text("No bookmarks yet.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                                }
+                            } else {
+                                items(decodedBookmarks, key = { it.id }) { bm ->
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                jumpTarget = ReaderJumpTarget(
+                                                    epubLocatorJson = bm.anchor.epubLocatorJson,
+                                                    pdfPage = bm.anchor.pdfPage,
+                                                    mdProgression = bm.anchor.progression
+                                                )
+                                                scope.launch { tocDrawerState.close() }
+                                            }
+                                    ) {
+                                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(bm.label.ifBlank { "Bookmark" }, fontWeight = FontWeight.Medium)
+                                                Text("${(bm.anchor.progression * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            IconButton(onClick = {
+                                                scope.launch {
+                                                    container.db.bookmarkDao().deleteById(bm.id)
+                                                    container.companionManager.syncDocumentPackage(container.db, doc.id)
+                                                }
+                                            }) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete bookmark")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            val activeAnns = decodedAnnotations.filter { !it.deleted }
+                            if (unplacedCount > 0) {
+                                item {
+                                    Text(
+                                        "$unplacedCount unplaced annotation(s) kept safely after document update.",
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(8.dp)
+                                    )
+                                }
+                            }
+                            if (activeAnns.isEmpty()) {
+                                item {
+                                    Text("No highlights or notes yet.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                                }
+                            } else {
+                                items(activeAnns, key = { it.id }) { ann ->
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                jumpTarget = ReaderJumpTarget(
+                                                    epubLocatorJson = ann.anchor.epubLocatorJson,
+                                                    pdfPage = ann.anchor.pdfPage,
+                                                    mdProgression = ann.anchor.progression
+                                                )
+                                                scope.launch { tocDrawerState.close() }
+                                            }
+                                    ) {
+                                        Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                if (ann.isUnplaced) {
+                                                    Text("Unplaced", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                                }
+                                                Text("\"${ann.anchor.quotedText.take(80)}\"", style = MaterialTheme.typography.bodySmall)
+                                                if (ann.noteText.isNotBlank()) {
+                                                    Text(ann.noteText, style = MaterialTheme.typography.bodyMedium)
+                                                }
+                                                if (ann.voiceNoteFileName != null) {
+                                                    TextButton(onClick = {
+                                                        val vf = container.companionManager.localVoiceFileFor(doc.id, ann.voiceNoteFileName)
+                                                        container.voiceNoteManager.playFile(vf)
+                                                    }) {
+                                                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                                        Text("Play Voice (${ann.voiceDurationMs / 1000}s)")
+                                                    }
+                                                }
+                                            }
+                                            IconButton(onClick = {
+                                                scope.launch {
+                                                    container.db.annotationDao().upsert(ann.copy(deleted = true, updatedAt = System.currentTimeMillis()).toEntity(json))
+                                                    container.companionManager.syncDocumentPackage(container.db, doc.id)
+                                                }
+                                            }) {
+                                                Icon(Icons.Default.Delete, contentDescription = "Delete")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -453,9 +648,11 @@ fun ReaderScreen(
                     file = file,
                     prefs = prefs,
                     initialScrollY = position.mdScrollOffset,
+                    jumpTarget = jumpTarget,
                     annotations = decodedAnnotations,
                     sharedItems = sharedItems,
                     initialSearchQuery = initialSearchQuery,
+                    onTocLoaded = { tocItems = it },
                     onTapSurface = {
                         markActive()
                         controlsVisible = !controlsVisible
@@ -490,8 +687,10 @@ fun ReaderScreen(
                     file = file,
                     prefs = prefs,
                     initialPage = position.pdfPage,
+                    jumpTarget = jumpTarget,
                     annotations = decodedAnnotations,
                     sharedItems = sharedItems,
+                    onTocLoaded = { tocItems = it },
                     onTapSurface = {
                         markActive()
                         controlsVisible = !controlsVisible
@@ -518,8 +717,10 @@ fun ReaderScreen(
                     file = file,
                     prefs = prefs,
                     initialLocatorJson = position.epubLocatorJson,
+                    jumpTarget = jumpTarget,
                     annotations = decodedAnnotations,
                     sharedItems = sharedItems,
+                    onTocLoaded = { tocItems = it },
                     onTapSurface = {
                         markActive()
                         controlsVisible = !controlsVisible
@@ -571,6 +772,12 @@ fun ReaderScreen(
                             color = barSubtle
                         )
                     }
+                    IconButton(onClick = {
+                        tocTab = 0
+                        scope.launch { tocDrawerState.open() }
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Table of Contents", tint = barFg)
+                    }
                     IconButton(onClick = { onOpenSearchForDoc(doc.id) }) {
                         Icon(Icons.Default.Search, contentDescription = "Search", tint = barFg)
                     }
@@ -601,7 +808,10 @@ fun ReaderScreen(
                     IconButton(onClick = { showGroupSheet = true }) {
                         Icon(Icons.Default.Group, contentDescription = "Group", tint = barFg)
                     }
-                    IconButton(onClick = { showAnnotationsSheet = true }) {
+                    IconButton(onClick = {
+                        tocTab = 2
+                        scope.launch { tocDrawerState.open() }
+                    }) {
                         Icon(
                             if (unplacedCount > 0) Icons.Default.Warning else Icons.Default.FormatQuote,
                             contentDescription = "Annotations",
@@ -727,6 +937,7 @@ fun ReaderScreen(
                 .align(Alignment.BottomCenter)
                 .padding(16.dp)
         )
+    }
     }
 
     // Dictionary Popup
@@ -1313,9 +1524,11 @@ private fun MarkdownReaderView(
     file: File,
     prefs: ReaderPreferences,
     initialScrollY: Int,
+    jumpTarget: ReaderJumpTarget?,
     annotations: List<AnnotationItem>,
     sharedItems: List<SharedItemEntity>,
     initialSearchQuery: String?,
+    onTocLoaded: (List<ReaderTocItem>) -> Unit,
     onTapSurface: () -> Unit,
     onProgressChanged: (Double, Int) -> Unit,
     onTextSelected: (String, ParsedMarkdown) -> Unit,
@@ -1324,6 +1537,29 @@ private fun MarkdownReaderView(
     val raw = remember(file.absolutePath) { if (file.exists()) file.readText() else "# Missing file" }
     val parsed = remember(raw) { MarkdownEngine.parse(raw) }
     val json = remember { Json { ignoreUnknownKeys = true } }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(parsed) {
+        val len = parsed.plainText.length.coerceAtLeast(1)
+        val items = parsed.headings.mapIndexed { idx, h ->
+            ReaderTocItem(
+                id = "md_${idx}_${h.charOffset}",
+                title = h.title,
+                level = (h.level - 1).coerceAtLeast(0),
+                mdProgression = (h.charOffset.toDouble() / len.toDouble()).coerceIn(0.0, 1.0)
+            )
+        }
+        onTocLoaded(items)
+    }
+
+    LaunchedEffect(jumpTarget?.nonce) {
+        val prog = jumpTarget?.mdProgression ?: return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        @Suppress("DEPRECATION")
+        val contentH = (wv.contentHeight * wv.scale).toInt().coerceAtLeast(1)
+        val maxScroll = (contentH - wv.height).coerceAtLeast(1)
+        wv.scrollTo(0, (prog * maxScroll).toInt())
+    }
 
     val sharedDots = remember(sharedItems) {
         val grouped = mutableMapOf<String, MutableSet<String>>()
@@ -1348,6 +1584,7 @@ private fun MarkdownReaderView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             WebView(ctx).apply {
+                webViewRef = this
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -1435,8 +1672,10 @@ private fun PdfReaderView(
     file: File,
     prefs: ReaderPreferences,
     initialPage: Int,
+    jumpTarget: ReaderJumpTarget?,
     annotations: List<AnnotationItem>,
     sharedItems: List<SharedItemEntity>,
+    onTocLoaded: (List<ReaderTocItem>) -> Unit,
     onTapSurface: () -> Unit,
     onPageChanged: (Int, Int) -> Unit,
     onSelectionAnchor: (DocumentAnchor) -> Unit,
@@ -1458,7 +1697,23 @@ private fun PdfReaderView(
         if (file.exists()) {
             totalPages = PdfEngine.getPageCount(file).coerceAtLeast(1)
             pageIndex = pageIndex.coerceIn(0, totalPages - 1)
+            val outline = PdfEngine.extractOutline(file)
+            onTocLoaded(
+                outline.mapIndexed { idx, entry ->
+                    ReaderTocItem(
+                        id = "pdf_${idx}_${entry.pageIndex}",
+                        title = "${entry.title} (p.${entry.pageIndex + 1})",
+                        level = entry.level,
+                        pdfPage = entry.pageIndex
+                    )
+                }
+            )
         }
+    }
+
+    LaunchedEffect(jumpTarget?.nonce) {
+        val targetPage = jumpTarget?.pdfPage ?: return@LaunchedEffect
+        pageIndex = targetPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
     }
 
     LaunchedEffect(file.absolutePath, pageIndex) {
@@ -1657,8 +1912,10 @@ private fun EpubReaderView(
     file: File,
     prefs: ReaderPreferences,
     initialLocatorJson: String?,
+    jumpTarget: ReaderJumpTarget?,
     annotations: List<AnnotationItem>,
     sharedItems: List<SharedItemEntity>,
+    onTocLoaded: (List<ReaderTocItem>) -> Unit,
     onTapSurface: () -> Unit,
     onLocatorChanged: (Locator) -> Unit,
     onSelectionAnchor: (DocumentAnchor) -> Unit,
@@ -1679,8 +1936,30 @@ private fun EpubReaderView(
             return@LaunchedEffect
         }
         val res = container.readiumEngine.openPublication(file)
-        res.onSuccess { publication = it }
-            .onFailure { openError = it.message ?: "Unable to open EPUB." }
+        res.onSuccess { pub ->
+            publication = pub
+            onTocLoaded(
+                container.readiumEngine.extractToc(pub).mapIndexed { idx, entry ->
+                    ReaderTocItem(
+                        id = "epub_${idx}_${entry.link.href}",
+                        title = entry.title,
+                        level = entry.level,
+                        epubLink = entry.link
+                    )
+                }
+            )
+        }.onFailure { openError = it.message ?: "Unable to open EPUB." }
+    }
+
+    LaunchedEffect(jumpTarget?.nonce, navigatorFragment) {
+        val nav = navigatorFragment ?: return@LaunchedEffect
+        val jt = jumpTarget ?: return@LaunchedEffect
+        when {
+            jt.epubLink != null -> nav.go(jt.epubLink, animated = true)
+            !jt.epubLocatorJson.isNullOrBlank() -> {
+                container.readiumEngine.parseLocator(jt.epubLocatorJson)?.let { nav.go(it, animated = true) }
+            }
+        }
     }
 
     DisposableEffect(publication, fragmentContainerId) {

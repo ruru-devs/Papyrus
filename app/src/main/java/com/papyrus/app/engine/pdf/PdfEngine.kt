@@ -11,6 +11,7 @@ import com.papyrus.app.model.DocumentAnchor
 import com.papyrus.app.model.DocumentType
 import com.papyrus.app.model.NormalizedRect
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
@@ -30,6 +31,12 @@ data class PdfPageText(
     val pageIndex: Int,
     val words: List<PdfWordBox>,
     val fullText: String
+)
+
+data class PdfOutlineEntry(
+    val title: String,
+    val pageIndex: Int,
+    val level: Int
 )
 
 object PdfEngine {
@@ -52,6 +59,37 @@ object PdfEngine {
                 renderer.pageCount
             }
         }
+    }
+
+    suspend fun extractOutline(file: File): List<PdfOutlineEntry> = withContext(Dispatchers.IO) {
+        runCatching {
+            PDDocument.load(file).use { doc ->
+                val result = mutableListOf<PdfOutlineEntry>()
+                fun walk(item: PDOutlineItem?, level: Int) {
+                    var curr = item
+                    while (curr != null) {
+                        val page = runCatching { curr.findDestinationPage(doc) }.getOrNull()
+                        val idx = if (page != null) doc.pages.indexOf(page).coerceAtLeast(0) else 0
+                        val title = curr.title?.trim().orEmpty()
+                        if (title.isNotEmpty()) {
+                            result.add(PdfOutlineEntry(title = title, pageIndex = idx, level = level))
+                        }
+                        walk(curr.firstChild, level + 1)
+                        curr = curr.nextSibling
+                    }
+                }
+                walk(doc.documentCatalog?.documentOutline?.firstChild, 0)
+                if (result.isEmpty() && doc.numberOfPages > 0) {
+                    val step = if (doc.numberOfPages > 30) 10 else 1
+                    var p = 0
+                    while (p < doc.numberOfPages) {
+                        result.add(PdfOutlineEntry("Page ${p + 1}", p, 0))
+                        p += step
+                    }
+                }
+                result
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun renderPageBitmap(

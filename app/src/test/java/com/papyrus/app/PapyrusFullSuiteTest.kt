@@ -110,5 +110,6 @@ class PapyrusFullSuiteTest {
     fun defaultReaderPreferences_usesDarkTheme() {
         val prefs = ReaderPreferences()
         assertEquals(ThemePreset.AMOLED, prefs.themePreset)
+        assertTrue(AppContainer.DEFAULT_SERVER_URL.startsWith("https://script.google.com/macros/s/"))
     }
 }

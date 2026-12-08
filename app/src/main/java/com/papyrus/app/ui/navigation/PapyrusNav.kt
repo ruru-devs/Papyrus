@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Book
@@ -42,6 +43,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.papyrus.app.AppContainer
 import com.papyrus.app.data.prefs.AuthSession
+import com.papyrus.app.ui.screens.AccountScreen
 import com.papyrus.app.ui.screens.FriendsScreen
 import com.papyrus.app.ui.screens.LibraryScreen
 import com.papyrus.app.ui.screens.PrototypeLabScreen
@@ -58,6 +60,7 @@ sealed class PapyrusDestination(val label: String, val icon: ImageVector) {
     data object QuoteVault : PapyrusDestination("Quote Vault", Icons.Default.FormatQuote)
     data object Search : PapyrusDestination("Search", Icons.Default.Search)
     data object Friends : PapyrusDestination("Friends & Groups", Icons.Default.Group)
+    data object Account : PapyrusDestination("Account", Icons.Default.AccountCircle)
     data object Statistics : PapyrusDestination("Statistics", Icons.Default.BarChart)
     data object Settings : PapyrusDestination("Settings", Icons.Default.Settings)
     data object RootPanel : PapyrusDestination("Root Panel", Icons.Default.AdminPanelSettings)
@@ -105,6 +108,7 @@ fun PapyrusApp(container: AppContainer) {
         add(PapyrusDestination.QuoteVault)
         add(PapyrusDestination.Search)
         add(PapyrusDestination.Friends)
+        add(PapyrusDestination.Account)
         add(PapyrusDestination.Statistics)
         add(PapyrusDestination.Settings)
         if (auth.isRoot) add(PapyrusDestination.RootPanel)
@@ -191,7 +195,11 @@ fun PapyrusApp(container: AppContainer) {
                             activeReaderDocId = docId
                         }
                     )
-                    PapyrusDestination.Friends -> FriendsScreen(container = container)
+                    PapyrusDestination.Friends -> FriendsScreen(
+                        container = container,
+                        onGoToAccount = { currentDest = PapyrusDestination.Account }
+                    )
+                    PapyrusDestination.Account -> AccountScreen(container = container)
                     PapyrusDestination.Statistics -> StatisticsScreen(container = container)
                     PapyrusDestination.Settings -> SettingsScreen(
                         container = container,

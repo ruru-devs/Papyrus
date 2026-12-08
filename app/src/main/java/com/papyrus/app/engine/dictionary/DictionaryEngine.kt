@@ -2,6 +2,7 @@ package com.papyrus.app.engine.dictionary
 
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import java.io.File
 import java.net.URLEncoder
@@ -14,52 +15,47 @@ data class DictionaryEntry(
 )
 
 /**
- * Offline English dictionary backed by a bundled asset lexicon (`assets/papyrus_dict.tsv`)
- * plus persisted user-imported TSV wordlists (`filesDir/custom_dict.tsv`), with morphological
- * suffix stripping and Google Search fallback.
+ * Offline English dictionary backed by a pre-populated indexed WordNet SQLite database
+ * (`assets/papyrus_dict.db`, ~77k words / ~85k POS entries). Queries SQLite on demand
+ * without loading definitions into heap memory at startup.
  */
 object DictionaryEngine {
 
-    private val builtInLexicon = mutableMapOf<String, List<DictionaryEntry>>()
-    private val customLexicon = mutableMapOf<String, List<DictionaryEntry>>()
-    private var initialized = false
-    private var appFilesDir: File? = null
+    private var appContext: Context? = null
+    private var dbFile: File? = null
+    private val testFallbackMap = mutableMapOf<String, List<DictionaryEntry>>()
 
     fun init(context: Context) {
-        if (initialized) return
-        initialized = true
-        appFilesDir = context.filesDir
-        runCatching {
-            context.assets.open("papyrus_dict.tsv").bufferedReader().use { reader ->
-                parseTsvInto(reader.readText(), builtInLexicon)
+        appContext = context.applicationContext
+        dbFile = File(context.filesDir, "papyrus_dict.db")
+    }
+
+    private fun ensureDbFile(): File? {
+        val target = dbFile ?: return null
+        if (target.exists() && target.length() > 1024L) return target
+        val ctx = appContext ?: return null
+        synchronized(this) {
+            if (!target.exists() || target.length() <= 1024L) {
+                runCatching {
+                    ctx.assets.open("papyrus_dict.db").use { inp ->
+                        target.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                }
             }
         }
-        val customFile = File(context.filesDir, "custom_dict.tsv")
-        if (customFile.exists()) {
-            runCatching { parseTsvInto(customFile.readText(), customLexicon) }
-        }
+        return target.takeIf { it.exists() }
     }
 
     fun loadExternalEntries(tsvContent: String): Int {
-        val loaded = parseTsvInto(tsvContent, customLexicon)
-        appFilesDir?.let { dir ->
-            runCatching { File(dir, "custom_dict.tsv").writeText(tsvContent) }
-        }
-        return loaded
-    }
-
-    fun entryCount(): Int = builtInLexicon.size + customLexicon.size
-
-    private fun parseTsvInto(tsv: String, target: MutableMap<String, List<DictionaryEntry>>): Int {
         var count = 0
-        tsv.lineSequence().forEach { line ->
+        tsvContent.lineSequence().forEach { line ->
             val parts = line.split('\t')
             if (parts.size >= 3) {
                 val word = parts[0].trim().lowercase()
                 val pos = parts[1].trim()
                 val defs = parts[2].split("||").map { it.trim() }.filter { it.isNotEmpty() }
                 if (word.isNotEmpty() && defs.isNotEmpty()) {
-                    target[word] = listOf(DictionaryEntry(word, pos, defs))
+                    testFallbackMap[word] = listOf(DictionaryEntry(word, pos, defs))
                     count += 1
                 }
             }
@@ -84,21 +80,62 @@ object DictionaryEngine {
             if (cleaned.endsWith("ly") && cleaned.length > 3) add(cleaned.dropLast(2))
         }.distinct()
 
+        // Unit-test fallback when no Android Context is attached
         for (c in candidates) {
-            customLexicon[c]?.let { return it }
-            builtInLexicon[c]?.let { return it }
+            testFallbackMap[c]?.let { return it }
+        }
+
+        val file = ensureDbFile()
+        if (file != null) {
+            val found = querySqlite(file, candidates, contextSentence)
+            if (found.isNotEmpty()) return found
         }
 
         return listOf(
             DictionaryEntry(
                 word = cleaned,
                 partOfSpeech = "offline lookup",
-                definitions = listOf(
-                    "No built-in entry for \"$cleaned\" (${entryCount()} words indexed). Tap Google Search below or import a larger TSV wordlist in Settings."
-                ),
+                definitions = listOf("No offline entry found for \"$cleaned\". Tap Google Search below."),
                 example = contextSentence.takeIf { it.isNotBlank() }
             )
         )
+    }
+
+    private fun querySqlite(
+        file: File,
+        candidates: List<String>,
+        contextSentence: String
+    ): List<DictionaryEntry> {
+        if (candidates.isEmpty()) return emptyList()
+        val placeholders = candidates.joinToString(",") { "?" }
+        val results = mutableListOf<DictionaryEntry>()
+        runCatching {
+            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                db.rawQuery(
+                    "SELECT word, pos, defs, example FROM entries WHERE word IN ($placeholders)",
+                    candidates.toTypedArray()
+                ).use { cursor ->
+                    val byWord = mutableMapOf<String, MutableList<DictionaryEntry>>()
+                    while (cursor.moveToNext()) {
+                        val w = cursor.getString(0)
+                        val pos = cursor.getString(1)
+                        val defs = cursor.getString(2).split('\n').filter { it.isNotBlank() }
+                        val ex = cursor.getString(3).takeIf { it.isNotBlank() } ?: contextSentence.takeIf { it.isNotBlank() }
+                        byWord.getOrPut(w) { mutableListOf() }
+                            .add(DictionaryEntry(w, pos, defs, ex))
+                    }
+                    // Return the best matching candidate in priority order
+                    for (c in candidates) {
+                        val list = byWord[c]
+                        if (!list.isNullOrEmpty()) {
+                            results.addAll(list)
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        return results
     }
 
     fun buildGoogleSearchUrl(term: String): String {

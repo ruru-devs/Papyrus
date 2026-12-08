@@ -42,6 +42,12 @@ data class EpubTextChunk(
     val text: String
 )
 
+data class EpubTocEntry(
+    val title: String,
+    val link: org.readium.r2.shared.publication.Link,
+    val level: Int
+)
+
 @OptIn(ExperimentalReadiumApi::class)
 class ReadiumEngine(private val context: Context) {
 
@@ -142,6 +148,24 @@ class ReadiumEngine(private val context: Context) {
     fun parseLocator(jsonStr: String?): Locator? {
         if (jsonStr.isNullOrBlank()) return null
         return runCatching { Locator.fromJSON(JSONObject(jsonStr)) }.getOrNull()
+    }
+
+    fun extractToc(pub: Publication): List<EpubTocEntry> {
+        val out = mutableListOf<EpubTocEntry>()
+        fun walk(links: List<org.readium.r2.shared.publication.Link>, level: Int) {
+            links.forEach { link ->
+                val title = link.title?.trim().orEmpty().ifBlank { link.href.toString() }
+                out.add(EpubTocEntry(title = title, link = link, level = level))
+                if (link.children.isNotEmpty()) walk(link.children, level + 1)
+            }
+        }
+        val toc = pub.tableOfContents
+        if (toc.isNotEmpty()) {
+            walk(toc, 0)
+        } else {
+            walk(pub.readingOrder, 0)
+        }
+        return out
     }
 
     fun toReadiumPreferences(prefs: ReaderPreferences): EpubPreferences {
