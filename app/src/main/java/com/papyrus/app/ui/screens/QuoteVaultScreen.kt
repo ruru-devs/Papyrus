@@ -1,7 +1,11 @@
 package com.papyrus.app.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,23 +21,28 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -48,6 +57,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.papyrus.app.AppContainer
 import com.papyrus.app.data.companion.toEntity
@@ -61,6 +71,7 @@ import java.util.UUID
 import kotlin.math.cos
 import kotlin.math.sin
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun QuoteVaultScreen(
     container: AppContainer,
@@ -88,6 +99,22 @@ fun QuoteVaultScreen(
 
     var linkingQuote by remember { mutableStateOf<QuoteItem?>(null) }
     var sharingQuote by remember { mutableStateOf<QuoteItem?>(null) }
+    var selectedQuoteIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedBookmarkIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedBacklinkIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
+
+    val activeSelectionCount = selectedQuoteIds.size + selectedBookmarkIds.size + selectedBacklinkIds.size
+
+    fun clearVaultSelection() {
+        selectedQuoteIds = emptySet()
+        selectedBookmarkIds = emptySet()
+        selectedBacklinkIds = emptySet()
+    }
+
+    BackHandler(enabled = activeSelectionCount > 0) {
+        clearVaultSelection()
+    }
 
     val allTags = remember(quotes) { quotes.flatMap { it.tags }.distinct().sorted() }
 
@@ -102,10 +129,38 @@ fun QuoteVaultScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = selectedTab) {
-            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Quotes (${filteredQuotes.size})") })
-            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Bookmarks (${filteredBookmarks.size})") })
-            Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Graph") }, icon = { Icon(Icons.Default.Hub, null) })
+        if (activeSelectionCount > 0) {
+            TopAppBar(
+                navigationIcon = {
+                    IconButton(onClick = ::clearVaultSelection) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                    }
+                },
+                title = { Text("$activeSelectionCount selected", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                actions = {
+                    IconButton(onClick = { showRemoveSelectedConfirm = true }) {
+                        Icon(Icons.Default.Delete, contentDescription = "Remove selected")
+                    }
+                }
+            )
+        }
+        ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 12.dp) {
+            Tab(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0; clearVaultSelection() },
+                text = { Text("Quotes (${filteredQuotes.size})", maxLines = 1, softWrap = false) }
+            )
+            Tab(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1; clearVaultSelection() },
+                text = { Text("Bookmarks (${filteredBookmarks.size})", maxLines = 1, softWrap = false) }
+            )
+            Tab(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2; clearVaultSelection() },
+                text = { Text("Graph", maxLines = 1, softWrap = false) },
+                icon = { Icon(Icons.Default.Hub, null) }
+            )
         }
 
         // Document & Tag Filters
@@ -119,20 +174,20 @@ fun QuoteVaultScreen(
             FilterChip(
                 selected = docFilter == null,
                 onClick = { docFilter = null },
-                label = { Text("All Books") }
+                label = { Text("All Books", maxLines = 1, softWrap = false) }
             )
             docsRaw.forEach { d ->
                 FilterChip(
                     selected = docFilter == d.id,
                     onClick = { docFilter = if (docFilter == d.id) null else d.id },
-                    label = { Text(d.title.take(18)) }
+                    label = { Text(d.title.take(18), maxLines = 1, softWrap = false) }
                 )
             }
             allTags.forEach { t ->
                 FilterChip(
                     selected = tagFilter == t,
                     onClick = { tagFilter = if (tagFilter == t) null else t },
-                    label = { Text("#$t") }
+                    label = { Text("#$t", maxLines = 1, softWrap = false) }
                 )
             }
         }
@@ -146,10 +201,28 @@ fun QuoteVaultScreen(
                 ) {
                     items(filteredQuotes, key = { it.id }) { q ->
                         val linkedCount = backlinksRaw.count { it.sourceItemId == q.id || it.targetItemId == q.id }
+                        val isSelected = q.id in selectedQuoteIds
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onJumpToDocument(q.docId, q.text.take(40)) }
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selectedQuoteIds.isNotEmpty()) {
+                                            selectedQuoteIds = if (isSelected) selectedQuoteIds - q.id else selectedQuoteIds + q.id
+                                        } else {
+                                            onJumpToDocument(q.docId, q.text.take(40))
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectedQuoteIds = if (isSelected) selectedQuoteIds - q.id else selectedQuoteIds + q.id
+                                    }
+                                ),
+                            colors = if (isSelected) {
+                                CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                            } else {
+                                CardDefaults.cardColors()
+                            },
+                            border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("\"${q.text}\"", fontStyle = FontStyle.Italic)
@@ -169,19 +242,27 @@ fun QuoteVaultScreen(
                                     )
                                 }
                                 Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                                    IconButton(onClick = { linkingQuote = q }) {
-                                        Icon(Icons.Default.Link, contentDescription = "Add Backlink")
-                                    }
-                                    IconButton(onClick = { sharingQuote = q }) {
-                                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Share Quote")
-                                    }
-                                    IconButton(onClick = {
-                                        scope.launch {
-                                            container.db.quoteDao().deleteById(q.id)
-                                            container.companionManager.syncDocumentPackage(container.db, q.docId)
+                                    if (isSelected) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else {
+                                        IconButton(onClick = { linkingQuote = q }) {
+                                            Icon(Icons.Default.Link, contentDescription = "Add Backlink")
                                         }
-                                    }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete Quote")
+                                        IconButton(onClick = { sharingQuote = q }) {
+                                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Share Quote")
+                                        }
+                                        IconButton(onClick = {
+                                            scope.launch {
+                                                container.db.quoteDao().deleteById(q.id)
+                                                container.companionManager.syncDocumentPackage(container.db, q.docId)
+                                            }
+                                        }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Delete Quote")
+                                        }
                                     }
                                 }
                             }
@@ -197,10 +278,28 @@ fun QuoteVaultScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(filteredBookmarks, key = { it.id }) { bm ->
+                        val isSelected = bm.id in selectedBookmarkIds
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onJumpToDocument(bm.docId, null) }
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selectedBookmarkIds.isNotEmpty()) {
+                                            selectedBookmarkIds = if (isSelected) selectedBookmarkIds - bm.id else selectedBookmarkIds + bm.id
+                                        } else {
+                                            onJumpToDocument(bm.docId, null)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        selectedBookmarkIds = if (isSelected) selectedBookmarkIds - bm.id else selectedBookmarkIds + bm.id
+                                    }
+                                ),
+                            colors = if (isSelected) {
+                                CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                            } else {
+                                CardDefaults.cardColors()
+                            },
+                            border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
@@ -210,13 +309,21 @@ fun QuoteVaultScreen(
                                     Text(docTitles[bm.docId] ?: "Document", fontWeight = FontWeight.Bold)
                                     Text("Bookmark · ${bm.label}", style = MaterialTheme.typography.bodySmall)
                                 }
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        container.db.bookmarkDao().deleteById(bm.id)
-                                        container.companionManager.syncDocumentPackage(container.db, bm.docId)
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    IconButton(onClick = {
+                                        scope.launch {
+                                            container.db.bookmarkDao().deleteById(bm.id)
+                                            container.companionManager.syncDocumentPackage(container.db, bm.docId)
+                                        }
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete bookmark")
                                     }
-                                }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete bookmark")
                                 }
                             }
                         }
@@ -270,11 +377,39 @@ fun QuoteVaultScreen(
                         items(backlinksRaw, key = { it.id }) { bl ->
                             val srcTitle = docTitles[bl.sourceDocId] ?: "Doc"
                             val dstTitle = docTitles[bl.targetDocId] ?: "Doc"
-                            Card(modifier = Modifier.fillMaxWidth()) {
+                            val isSelected = bl.id in selectedBacklinkIds
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (selectedBacklinkIds.isNotEmpty()) {
+                                                selectedBacklinkIds = if (isSelected) selectedBacklinkIds - bl.id else selectedBacklinkIds + bl.id
+                                            }
+                                        },
+                                        onLongClick = {
+                                            selectedBacklinkIds = if (isSelected) selectedBacklinkIds - bl.id else selectedBacklinkIds + bl.id
+                                        }
+                                    ),
+                                colors = if (isSelected) {
+                                    CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                                } else {
+                                    CardDefaults.cardColors()
+                                },
+                                border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
+                            ) {
                                 Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text("$srcTitle ↔ $dstTitle${if (bl.label.isNotBlank()) " (${bl.label})" else ""}", modifier = Modifier.weight(1f))
-                                    IconButton(onClick = { scope.launch { container.db.backlinkDao().deleteById(bl.id) } }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Remove link")
+                                    if (isSelected) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = "Selected",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else {
+                                        IconButton(onClick = { scope.launch { container.db.backlinkDao().deleteById(bl.id) } }) {
+                                            Icon(Icons.Default.Delete, contentDescription = "Remove link")
+                                        }
                                     }
                                 }
                             }
@@ -284,6 +419,49 @@ fun QuoteVaultScreen(
             }
         }
         SnackbarHost(snackbar)
+    }
+
+    if (showRemoveSelectedConfirm && activeSelectionCount > 0) {
+        AlertDialog(
+            onDismissRequest = { showRemoveSelectedConfirm = false },
+            title = { Text("Remove $activeSelectionCount selected item(s)?") },
+            text = { Text("Selected items will be deleted from your vault and synced to the book's .papyrus companion.") },
+            confirmButton = {
+                Button(onClick = {
+                    val qIds = selectedQuoteIds.toList()
+                    val bIds = selectedBookmarkIds.toList()
+                    val lIds = selectedBacklinkIds.toList()
+                    showRemoveSelectedConfirm = false
+                    clearVaultSelection()
+                    scope.launch {
+                        val affectedDocIds = mutableSetOf<String>()
+                        qIds.forEach { id ->
+                            quotes.firstOrNull { it.id == id }?.docId?.let(affectedDocIds::add)
+                            container.db.quoteDao().deleteById(id)
+                        }
+                        bIds.forEach { id ->
+                            bookmarks.firstOrNull { it.id == id }?.docId?.let(affectedDocIds::add)
+                            container.db.bookmarkDao().deleteById(id)
+                        }
+                        lIds.forEach { id ->
+                            backlinksRaw.firstOrNull { it.id == id }?.sourceDocId?.let(affectedDocIds::add)
+                            container.db.backlinkDao().deleteById(id)
+                        }
+                        affectedDocIds.forEach { docId ->
+                            container.companionManager.syncDocumentPackage(container.db, docId)
+                        }
+                        snackbar.showSnackbar("Removed ${qIds.size + bIds.size + lIds.size} item(s).")
+                    }
+                }) {
+                    Text("Remove", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveSelectedConfirm = false }) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+            }
+        )
     }
 
     // Backlink Picker Dialog

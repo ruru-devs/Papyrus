@@ -184,7 +184,11 @@ fun SearchScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             SearchScope.entries.forEach { s ->
-                FilterChip(selected = scope == s, onClick = { scope = s }, label = { Text(s.label) })
+                FilterChip(
+                    selected = scope == s,
+                    onClick = { scope = s },
+                    label = { Text(s.label, maxLines = 1, softWrap = false) }
+                )
             }
         }
 
@@ -196,7 +200,7 @@ fun SearchScreen(
                 FilterChip(
                     selected = typeFilter == t,
                     onClick = { typeFilter = if (typeFilter == t) null else t },
-                    label = { Text(t.name) }
+                    label = { Text(t.name, maxLines = 1, softWrap = false) }
                 )
             }
             if (scope == SearchScope.CURRENT_DOC) {
@@ -204,7 +208,7 @@ fun SearchScreen(
                     FilterChip(
                         selected = docFilter == d.id,
                         onClick = { docFilter = d.id },
-                        label = { Text(d.title.take(18)) }
+                        label = { Text(d.title.take(18), maxLines = 1, softWrap = false) }
                     )
                 }
             }

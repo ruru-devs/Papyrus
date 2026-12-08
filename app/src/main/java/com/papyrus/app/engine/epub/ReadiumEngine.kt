@@ -19,6 +19,7 @@ import org.readium.r2.shared.publication.Locator
 import org.readium.r2.shared.publication.Publication
 import org.readium.r2.shared.publication.services.content.content
 import org.readium.r2.shared.publication.services.cover
+import org.readium.r2.shared.publication.services.positions
 import org.readium.r2.shared.publication.services.search.search
 import org.readium.r2.shared.util.Try
 import org.readium.r2.shared.util.asset.AssetRetriever
@@ -148,6 +149,14 @@ class ReadiumEngine(private val context: Context) {
     fun parseLocator(jsonStr: String?): Locator? {
         if (jsonStr.isNullOrBlank()) return null
         return runCatching { Locator.fromJSON(JSONObject(jsonStr)) }.getOrNull()
+    }
+
+    suspend fun locateProgression(pub: Publication, progression: Double): Locator? = withContext(Dispatchers.IO) {
+        val list = runCatching { pub.positions() }.getOrNull().orEmpty()
+        if (list.isEmpty()) return@withContext null
+        val clamped = progression.coerceIn(0.0, 1.0)
+        val idx = (clamped * (list.size - 1)).toInt().coerceIn(0, list.lastIndex)
+        list[idx]
     }
 
     fun extractToc(pub: Publication): List<EpubTocEntry> {

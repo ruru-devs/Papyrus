@@ -176,7 +176,7 @@ data class ReaderPreferences(
     val themePreset: ThemePreset = ThemePreset.AMOLED,
     val customBackgroundHex: Long = 0xFF121212,
     val customTextHex: Long = 0xFFE5E7EB,
-    val readingMode: ReadingMode = ReadingMode.PAGINATED,
+    val readingMode: ReadingMode = ReadingMode.SCROLL,
     val fontFamily: String = "serif",
     val fontSizeSp: Float = 18f,
     val lineHeightMultiplier: Float = 1.45f,

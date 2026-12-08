@@ -1347,12 +1347,22 @@ function trashVerifiedVoiceFile(db, groupId, driveFileId) {
   db.ss.getSheetByName(SHEET_VOICE).deleteRow(rec._row);
 }
 
+function getOrCreateGroupVoiceFolder(db, groupId) {
+  const name = 'voice_' + String(groupId).replace(/[^a-zA-Z0-9_-]/g, '');
+  const existing = db.folder.getFoldersByName(name);
+  if (existing.hasNext()) return existing.next();
+  return db.folder.createFolder(name);
+}
+
 function handleVoiceUpload(user, req) {
   const groupId = String(req.groupId || '');
   const noteId = String(req.noteId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-  const base64Data = String(req.base64Data || '');
-  if (!groupId || !noteId || !base64Data) {
-    return jsonOut({ ok: false, errorCode: 'INVALID_VOICE', message: 'Missing voice payload.' });
+  const base64Data = String(req.base64Data || '').trim();
+  if (!groupId || !noteId || !base64Data || !/^[A-Za-z0-9+/=]+$/.test(base64Data)) {
+    return jsonOut({ ok: false, errorCode: 'INVALID_VOICE', message: 'Missing or invalid voice payload.' });
+  }
+  if (!checkRateLimit('voice_up_' + user.username, 30, 3600)) {
+    return jsonOut({ ok: false, errorCode: 'RATE_LIMITED', message: 'Too many voice uploads. Try again later.' });
   }
   const bytes = Utilities.base64Decode(base64Data);
   if (bytes.length === 0 || bytes.length > MAX_VOICE_BYTES) {
@@ -1370,8 +1380,9 @@ function handleVoiceUpload(user, req) {
       return jsonOut({ ok: false, errorCode: 'FORBIDDEN', message: 'Membership required.' });
     }
 
+    const voiceFolder = getOrCreateGroupVoiceFolder(db, groupId);
     const blob = Utilities.newBlob(bytes, 'audio/mp4', 'voice_' + noteId + '.m4a');
-    const file = db.folder.createFile(blob);
+    const file = voiceFolder.createFile(blob);
     const voiceSheet = ensureSheet(db.ss, SHEET_VOICE, ['driveFileId', 'groupId', 'noteId', 'author', 'sizeBytes', 'createdAt']);
     voiceSheet.appendRow([file.getId(), groupId, noteId, sanitizeCell(user.username), bytes.length, Date.now()]);
 
@@ -1384,6 +1395,12 @@ function handleVoiceUpload(user, req) {
 function handleVoiceDownload(user, req) {
   const groupId = String(req.groupId || '');
   const driveFileId = String(req.driveFileId || '');
+  if (!groupId || !driveFileId) {
+    return jsonOut({ ok: false, errorCode: 'INVALID_VOICE', message: 'Group ID and file ID required.' });
+  }
+  if (!checkRateLimit('voice_dl_' + user.username, 60, 3600)) {
+    return jsonOut({ ok: false, errorCode: 'RATE_LIMITED', message: 'Download rate limit reached.' });
+  }
   const db = getDb();
   const row = findGroupRow(db, groupId);
   if (!row) return jsonOut({ ok: false, errorCode: 'GROUP_NOT_FOUND', message: 'Group not found.' });
@@ -1404,17 +1421,30 @@ function handleVoiceDownload(user, req) {
 function handleVoiceDelete(user, req) {
   const groupId = String(req.groupId || '');
   const driveFileId = String(req.driveFileId || '');
+  if (!groupId || !driveFileId) {
+    return jsonOut({ ok: false, errorCode: 'INVALID_VOICE', message: 'Group ID and file ID required.' });
+  }
   const lock = LockService.getScriptLock();
   lock.waitLock(15000);
   try {
     const db = getDb();
     const row = findGroupRow(db, groupId);
     if (!row) return jsonOut({ ok: false, errorCode: 'GROUP_NOT_FOUND', message: 'Group not found.' });
-    const { data: g } = loadGroupFile(row.driveFileId);
+    const { file, data: g } = loadGroupFile(row.driveFileId);
     const verified = isVerifiedVoiceFile(db, groupId, driveFileId);
     if (!verified) return jsonOut({ ok: false, errorCode: 'VOICE_NOT_FOUND', message: 'Not found.' });
     if (verified.author !== user.username && g.admin !== user.username && !isRoot(user)) {
       return jsonOut({ ok: false, errorCode: 'FORBIDDEN', message: 'Not authorized to delete recording.' });
+    }
+    const item = (g.items || []).find(it => it.voiceDriveFileId === driveFileId && !it.deleted);
+    if (item) {
+      g.revision += 1;
+      item.deleted = true;
+      item.deletedAt = Date.now();
+      item.updatedAt = Date.now();
+      item.revision = g.revision;
+      g.updatedAt = Date.now();
+      saveGroupFile(file, g, db, row._row);
     }
     trashVerifiedVoiceFile(db, groupId, driveFileId);
     return jsonOut({ ok: true, data: { deleted: true } });

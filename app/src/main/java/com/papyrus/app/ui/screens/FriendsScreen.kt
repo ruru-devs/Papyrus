@@ -8,9 +8,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -58,6 +61,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -153,9 +157,9 @@ fun FriendsScreen(
             }
         } else {
             TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Friends") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Groups") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Chat") })
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Friends", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Groups", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Chat", maxLines = 1, softWrap = false) })
             }
 
             when (selectedTab) {
@@ -274,6 +278,7 @@ fun FriendsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GroupsTabContent(
     container: AppContainer,
@@ -298,18 +303,27 @@ private fun GroupsTabContent(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { showCreateDialog = true }) { Text("New Group") }
-                OutlinedTextField(
-                    value = joinCode,
-                    onValueChange = { joinCode = it },
-                    label = { Text("Join Code") },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true
-                )
-                Button(enabled = joinCode.isNotBlank(), onClick = {
-                    pendingJoinConfirm = joinCode.trim() to false
-                }) { Text("Join") }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = joinCode,
+                        onValueChange = { joinCode = it },
+                        label = { Text("Join Code") },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true
+                    )
+                    Button(enabled = joinCode.isNotBlank(), onClick = {
+                        pendingJoinConfirm = joinCode.trim() to false
+                    }) { Text("Join", maxLines = 1, softWrap = false) }
+                }
+                OutlinedButton(
+                    onClick = { showCreateDialog = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("New Group", maxLines = 1, softWrap = false) }
             }
         }
 
@@ -430,7 +444,10 @@ private fun GroupsTabContent(
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Joining Mode", fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         FilterChip(
                             selected = g.joiningMode == "admin_invites",
                             onClick = {
@@ -440,7 +457,7 @@ private fun GroupsTabContent(
                                     onRefresh()
                                 }
                             },
-                            label = { Text("Admin invites") }
+                            label = { Text("Admin invites", maxLines = 1, softWrap = false) }
                         )
                         FilterChip(
                             selected = g.joiningMode == "share_link",
@@ -451,7 +468,7 @@ private fun GroupsTabContent(
                                     onRefresh()
                                 }
                             },
-                            label = { Text("Share link") }
+                            label = { Text("Share link", maxLines = 1, softWrap = false) }
                         )
                     }
                     if (g.joiningMode == "share_link") {
@@ -560,9 +577,16 @@ private fun ChatTabContent(
     var draft by remember { mutableStateOf("") }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
             friends.forEach { f ->
-                FilterChip(selected = peer == f.username, onClick = { onSelectPeer(f.username) }, label = { Text(f.username) })
+                FilterChip(
+                    selected = peer == f.username,
+                    onClick = { onSelectPeer(f.username) },
+                    label = { Text(f.username, maxLines = 1, softWrap = false) }
+                )
             }
         }
         Spacer(Modifier.height(8.dp))

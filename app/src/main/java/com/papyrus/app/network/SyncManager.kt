@@ -15,21 +15,19 @@ import com.papyrus.app.data.db.PapyrusDatabase
 import com.papyrus.app.data.db.PendingSyncMutationEntity
 import com.papyrus.app.data.db.SharedItemEntity
 import com.papyrus.app.data.prefs.SettingsRepository
-import com.papyrus.app.model.DocumentAnchor
 import com.papyrus.app.model.GroupInfo
-import com.papyrus.app.model.GroupMemberInfo
 import com.papyrus.app.model.SharedGroupItem
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -40,7 +38,23 @@ class SyncManager(
     private val settings: SettingsRepository,
     private val api: AppsScriptClient
 ) {
+    companion object {
+        const val MAX_RETRIES = 5 // Max transient sync attempts before rolling back
+
+        fun isTransientError(errorCode: String?): Boolean {
+            if (errorCode.isNullOrBlank()) return false
+            return errorCode == "NETWORK_ERROR" ||
+                errorCode == "NO_SERVER_URL" ||
+                errorCode == "RATE_LIMITED" ||
+                errorCode == "SERVER_ERROR" ||
+                errorCode == "HTTP_429" ||
+                errorCode.startsWith("HTTP_5")
+        }
+    }
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val _syncErrors = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val syncErrors: SharedFlow<String> = _syncErrors
 
     suspend fun refreshGroupsFromServer(): Result<List<GroupInfo>> {
         val auth = settings.authSessionFlow.first()
@@ -82,6 +96,9 @@ class SyncManager(
         item: SharedGroupItem,
         voiceLocalPath: String? = null
     ) {
+        val existingRow = db.sharedItemDao().getById(item.id)
+        val previousSnapshot = existingRow?.let { rowToSharedGroupItem(it) }?.let { json.encodeToString(it) }
+
         val mutId = UUID.randomUUID().toString()
         val payload = buildJsonObject {
             put("mutationId", JsonPrimitive(mutId))
@@ -97,10 +114,12 @@ class SyncManager(
                 op = "upsert",
                 payloadJson = payload.toString(),
                 voiceLocalPath = voiceLocalPath,
-                createdAt = System.currentTimeMillis()
+                createdAt = System.currentTimeMillis(),
+                retryCount = 0,
+                lastError = null,
+                previousItemJson = previousSnapshot
             )
         )
-        // Also optimistically save locally
         db.sharedItemDao().upsertAll(
             listOf(
                 SharedItemEntity(
@@ -127,6 +146,9 @@ class SyncManager(
     }
 
     suspend fun queueDeleteItem(groupId: String, itemId: String, voiceDriveFileId: String? = null) {
+        val existing = db.sharedItemDao().getActiveForGroup(groupId).firstOrNull { it.id == itemId }
+        val previousSnapshot = existing?.let { rowToSharedGroupItem(it) }?.let { json.encodeToString(it) }
+
         val mutId = UUID.randomUUID().toString()
         val payload = buildJsonObject {
             put("mutationId", JsonPrimitive(mutId))
@@ -141,10 +163,12 @@ class SyncManager(
                 op = "delete",
                 payloadJson = payload.toString(),
                 voiceLocalPath = null,
-                createdAt = System.currentTimeMillis()
+                createdAt = System.currentTimeMillis(),
+                retryCount = 0,
+                lastError = null,
+                previousItemJson = previousSnapshot
             )
         )
-        val existing = db.sharedItemDao().getActiveForGroup(groupId).firstOrNull { it.id == itemId }
         if (existing != null) {
             db.sharedItemDao().upsertAll(listOf(existing.copy(deleted = true, updatedAt = System.currentTimeMillis())))
             existing.localVoicePath?.let { runCatching { File(it).delete() } }
@@ -157,6 +181,60 @@ class SyncManager(
         }
         scheduleRetryWork()
     }
+
+    private suspend fun rollbackMutation(mut: PendingSyncMutationEntity, reason: String) {
+        val prevJson = mut.previousItemJson
+        if (prevJson.isNullOrBlank()) {
+            db.sharedItemDao().deleteById(mut.itemId)
+        } else {
+            val prev = runCatching { json.decodeFromString(SharedGroupItem.serializer(), prevJson) }.getOrNull()
+            if (prev != null) {
+                db.sharedItemDao().upsertAll(
+                    listOf(
+                        SharedItemEntity(
+                            id = prev.id,
+                            groupId = mut.groupId,
+                            kind = prev.kind,
+                            parentItemId = prev.parentItemId,
+                            author = prev.author,
+                            createdAt = prev.createdAt,
+                            updatedAt = prev.updatedAt,
+                            revision = prev.revision,
+                            deleted = prev.deleted,
+                            text = prev.text,
+                            color = prev.color,
+                            anchorJson = prev.anchor?.let { json.encodeToString(it) },
+                            voiceDriveFileId = prev.voiceDriveFileId,
+                            voiceDurationMs = prev.voiceDurationMs,
+                            voiceSizeBytes = prev.voiceSizeBytes,
+                            localVoicePath = mut.voiceLocalPath
+                        )
+                    )
+                )
+            } else {
+                db.sharedItemDao().deleteById(mut.itemId)
+            }
+        }
+        db.pendingSyncDao().deleteById(mut.mutationId)
+        _syncErrors.tryEmit("Sync rejected & rolled back: $reason")
+    }
+
+    private fun rowToSharedGroupItem(row: SharedItemEntity): SharedGroupItem = SharedGroupItem(
+        id = row.id,
+        kind = row.kind,
+        parentItemId = row.parentItemId,
+        author = row.author,
+        createdAt = row.createdAt,
+        updatedAt = row.updatedAt,
+        revision = row.revision,
+        deleted = row.deleted,
+        text = row.text,
+        color = row.color,
+        anchor = row.anchorJson?.let { runCatching { json.decodeFromString<com.papyrus.app.model.DocumentAnchor>(it) }.getOrNull() },
+        voiceDriveFileId = row.voiceDriveFileId,
+        voiceDurationMs = row.voiceDurationMs,
+        voiceSizeBytes = row.voiceSizeBytes
+    )
 
     suspend fun syncGroup(
         groupId: String,
@@ -172,36 +250,46 @@ class SyncManager(
 
         val pendingAll = db.pendingSyncDao().getAll().filter { it.groupId == groupId }
         val mutations = mutableListOf<JsonObject>()
-        val processedIds = mutableListOf<String>()
+        val sentMuts = mutableListOf<PendingSyncMutationEntity>()
 
         for (mut in pendingAll) {
+            if (mut.retryCount >= MAX_RETRIES) {
+                rollbackMutation(mut, mut.lastError ?: "Exceeded max retry attempts")
+                continue
+            }
             var obj = json.parseToJsonElement(mut.payloadJson).jsonObject
-            // Upload queued voice recording before posting its metadata
             if (mut.op == "upsert" && !mut.voiceLocalPath.isNullOrBlank()) {
                 val file = File(mut.voiceLocalPath)
-                if (file.exists()) {
-                    val b64 = android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
-                    val upRes = api.voiceUpload(auth.serverUrl, auth.token, groupId, mut.itemId, b64)
-                    if (upRes.ok && upRes.data != null) {
-                        val driveId = upRes.data["driveFileId"]?.jsonPrimitive?.content.orEmpty()
-                        val itemObj = obj["item"]?.jsonObject?.toMutableMap()
-                        if (itemObj != null && driveId.isNotBlank()) {
-                            itemObj["voiceDriveFileId"] = JsonPrimitive(driveId)
-                            obj = buildJsonObject {
-                                obj.forEach { (k, v) ->
-                                    if (k == "item") put("item", JsonObject(itemObj)) else put(k, v)
-                                }
+                if (!file.exists()) {
+                    rollbackMutation(mut, "Local voice file missing")
+                    continue
+                }
+                val b64 = android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP)
+                val upRes = api.voiceUpload(auth.serverUrl, auth.token, groupId, mut.itemId, b64)
+                if (upRes.ok && upRes.data != null) {
+                    val driveId = upRes.data["driveFileId"]?.jsonPrimitive?.content.orEmpty()
+                    val itemObj = obj["item"]?.jsonObject?.toMutableMap()
+                    if (itemObj != null && driveId.isNotBlank()) {
+                        itemObj["voiceDriveFileId"] = JsonPrimitive(driveId)
+                        obj = buildJsonObject {
+                            obj.forEach { (k, v) ->
+                                if (k == "item") put("item", JsonObject(itemObj)) else put(k, v)
                             }
                         }
-                    } else {
-                        // Retry later via WorkManager
-                        scheduleRetryWork()
-                        continue
                     }
+                } else {
+                    val errMsg = upRes.message ?: upRes.errorCode ?: "Voice upload failed"
+                    if (!isTransientError(upRes.errorCode) || mut.retryCount + 1 >= MAX_RETRIES) {
+                        rollbackMutation(mut, errMsg)
+                    } else {
+                        db.pendingSyncDao().enqueue(mut.copy(retryCount = mut.retryCount + 1, lastError = errMsg))
+                        scheduleRetryWork()
+                    }
+                    continue
                 }
             }
             mutations.add(obj)
-            processedIds.add(mut.mutationId)
+            sentMuts.add(mut)
         }
 
         val res = api.groupSync(
@@ -214,14 +302,28 @@ class SyncManager(
             progressLabel = progressLabel
         )
         if (!res.ok || res.data == null) {
+            val errMsg = res.message ?: res.errorCode ?: "Group sync error"
             if (res.errorCode == "NOT_A_MEMBER") {
                 db.groupDao().deleteById(groupId)
                 db.sharedItemDao().deleteForGroup(groupId)
+                sentMuts.forEach { db.pendingSyncDao().deleteById(it.mutationId) }
+                _syncErrors.tryEmit(errMsg)
+            } else if (!isTransientError(res.errorCode)) {
+                sentMuts.forEach { rollbackMutation(it, errMsg) }
+            } else {
+                sentMuts.forEach { mut ->
+                    if (mut.retryCount + 1 >= MAX_RETRIES) {
+                        rollbackMutation(mut, errMsg)
+                    } else {
+                        db.pendingSyncDao().enqueue(mut.copy(retryCount = mut.retryCount + 1, lastError = errMsg))
+                    }
+                }
+                scheduleRetryWork()
             }
-            return Result.failure(IllegalStateException(res.message ?: res.errorCode ?: "Group sync error"))
+            return Result.failure(IllegalStateException(errMsg))
         }
 
-        processedIds.forEach { db.pendingSyncDao().deleteById(it) }
+        sentMuts.forEach { db.pendingSyncDao().deleteById(it.mutationId) }
 
         val groupJson = res.data["group"]?.jsonObject
             ?: return Result.failure(IllegalStateException("Missing group payload"))

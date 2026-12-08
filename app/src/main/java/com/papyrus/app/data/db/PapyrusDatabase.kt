@@ -185,7 +185,10 @@ data class PendingSyncMutationEntity(
     val op: String,
     val payloadJson: String,
     val voiceLocalPath: String?,
-    val createdAt: Long
+    val createdAt: Long,
+    val retryCount: Int = 0, // Number of failed sync/upload attempts
+    val lastError: String? = null, // Last server or network failure reason
+    val previousItemJson: String? = null // Snapshot for rollback if server rejects mutation
 )
 
 @Entity(tableName = "chat_messages")
@@ -365,8 +368,14 @@ interface SharedItemDao {
     @Query("SELECT * FROM shared_items WHERE groupId = :groupId AND deleted = 0")
     suspend fun getActiveForGroup(groupId: String): List<SharedItemEntity>
 
+    @Query("SELECT * FROM shared_items WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): SharedItemEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(items: List<SharedItemEntity>)
+
+    @Query("DELETE FROM shared_items WHERE id = :id")
+    suspend fun deleteById(id: String)
 
     @Query("UPDATE shared_items SET localVoicePath = :localPath WHERE id = :itemId")
     suspend fun setLocalVoicePath(itemId: String, localPath: String?)
@@ -379,6 +388,9 @@ interface SharedItemDao {
 interface PendingSyncDao {
     @Query("SELECT * FROM pending_sync_mutations ORDER BY createdAt ASC")
     suspend fun getAll(): List<PendingSyncMutationEntity>
+
+    @Query("SELECT * FROM pending_sync_mutations WHERE lastError IS NOT NULL ORDER BY createdAt DESC")
+    fun observeFailed(): Flow<List<PendingSyncMutationEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueue(item: PendingSyncMutationEntity)
@@ -425,7 +437,7 @@ interface ChatDao {
         PendingSyncMutationEntity::class,
         ChatMessageEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class PapyrusDatabase : RoomDatabase() {
@@ -448,9 +460,17 @@ abstract class PapyrusDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pending_sync_mutations ADD COLUMN retryCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE pending_sync_mutations ADD COLUMN lastError TEXT")
+                db.execSQL("ALTER TABLE pending_sync_mutations ADD COLUMN previousItemJson TEXT")
+            }
+        }
+
         fun build(context: Context): PapyrusDatabase =
             Room.databaseBuilder(context, PapyrusDatabase::class.java, "papyrus.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

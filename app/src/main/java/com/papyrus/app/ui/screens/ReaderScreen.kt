@@ -4,6 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.util.Log
+import android.util.LruCache
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
@@ -17,14 +21,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +43,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,29 +52,25 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FormatQuote
-import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
@@ -86,19 +91,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -165,6 +173,8 @@ import java.io.File
 import java.util.UUID
 import kotlin.math.roundToInt
 
+private const val TAG_READER = "PapyrusReader"
+
 private data class ReaderTocItem(
     val id: String,
     val title: String,
@@ -178,6 +188,7 @@ private data class ReaderJumpTarget(
     val nonce: Long = System.currentTimeMillis(),
     val epubLink: Link? = null,
     val epubLocatorJson: String? = null,
+    val epubProgression: Double? = null,
     val pdfPage: Int? = null,
     val mdProgression: Double? = null
 )
@@ -203,7 +214,6 @@ fun ReaderScreen(
         readerPaletteFor(prefs.themePreset, prefs.customBackgroundHex, prefs.customTextHex)
     }
 
-    // High-contrast Lithium-inspired chrome colors
     val isDarkChrome = prefs.themePreset == ThemePreset.AMOLED || prefs.themePreset == ThemePreset.CUSTOM
     val barBg = if (isDarkChrome) Color(0xFF1F1F24) else Color(0xFFF3EFE6)
     val barFg = if (isDarkChrome) Color(0xFFF9FAFB) else Color(0xFF1F2328)
@@ -234,13 +244,15 @@ fun ReaderScreen(
         kotlinx.coroutines.flow.flowOf(emptyList())
     }).collectAsState(initial = emptyList())
 
-    // Lithium-style: controls stay completely hidden until the user taps the page
     var controlsVisible by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showTypographySheet by remember { mutableStateOf(false) }
-    var showAnnotationsSheet by remember { mutableStateOf(false) }
     var showGroupSheet by remember { mutableStateOf(false) }
 
-    // Selection popup & editors
+    // Bottom slider scrubbing state
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
     var pendingAnchor by remember { mutableStateOf<DocumentAnchor?>(null) }
     var showSelectionPopup by remember { mutableStateOf(false) }
     var showDictionaryFor by remember { mutableStateOf<String?>(null) }
@@ -250,7 +262,6 @@ fun ReaderScreen(
     var activeSharedDotAnchor by remember { mutableStateOf<String?>(null) }
     var expandedSharedNote by remember { mutableStateOf<SharedItemEntity?>(null) }
 
-    // Active reading timer (excludes idle time > 60s)
     var lastInteractionAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var activeSessionMillis by remember { mutableLongStateOf(0L) }
     val sessionStartAt = remember(docId) { System.currentTimeMillis() }
@@ -260,7 +271,12 @@ fun ReaderScreen(
         lastInteractionAt = System.currentTimeMillis()
     }
 
-    // Load document, recreate cached file if restored from backup, and load saved position BEFORE rendering
+    LaunchedEffect(Unit) {
+        container.syncManager.syncErrors.collect { err ->
+            snackbar.showSnackbar(err)
+        }
+    }
+
     LaunchedEffect(docId) {
         positionLoaded = false
         val entity = container.db.documentDao().getById(docId)
@@ -277,7 +293,6 @@ fun ReaderScreen(
         positionLoaded = true
     }
 
-    // Active reading timer loop (ticks every 5s, excludes idle > 60s)
     LaunchedEffect(docId) {
         while (true) {
             delay(5_000)
@@ -288,7 +303,6 @@ fun ReaderScreen(
         }
     }
 
-    // Sync group on open + every 60s while reader is visible
     LaunchedEffect(activeGroup?.groupId) {
         val gid = activeGroup?.groupId ?: return@LaunchedEffect
         while (true) {
@@ -297,7 +311,6 @@ fun ReaderScreen(
         }
     }
 
-    // Persist session & close sync on appScope so it is never cancelled on navigation back
     DisposableEffect(docId) {
         onDispose {
             container.voiceNoteManager.release()
@@ -354,11 +367,10 @@ fun ReaderScreen(
     suspend fun toggleOrSaveHighlight(anchor: DocumentAnchor, color: HighlightColor, autoShare: Boolean) {
         val doc = docMeta ?: return
         val existing = decodedAnnotations.firstOrNull {
-            !it.deleted && it.anchor.quotedText.equals(anchor.quotedText, ignoreCase = false)
+            !it.deleted && it.anchor.quotedText == anchor.quotedText
         }
         val now = System.currentTimeMillis()
         if (existing != null && existing.color == color) {
-            // Clicking the same color de-highlights!
             container.db.annotationDao().upsert(existing.copy(deleted = true, updatedAt = now).toEntity(json))
             container.companionManager.syncDocumentPackage(container.db, doc.id)
             if (existing.isShared && existing.groupId != null && auth.isSignedIn) {
@@ -479,8 +491,10 @@ fun ReaderScreen(
         scope.launch { tocDrawerState.close() }
     }
 
+    // Drawer gestures enabled only when open so WebView vertical scrolling is never intercepted
     ModalNavigationDrawer(
         drawerState = tocDrawerState,
+        gesturesEnabled = tocDrawerState.isOpen,
         drawerContent = {
             ModalDrawerSheet {
                 Text(
@@ -491,9 +505,9 @@ fun ReaderScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
                 )
                 TabRow(selectedTabIndex = tocTab) {
-                    Tab(selected = tocTab == 0, onClick = { tocTab = 0 }, text = { Text("Chapters") })
-                    Tab(selected = tocTab == 1, onClick = { tocTab = 1 }, text = { Text("Bookmarks") })
-                    Tab(selected = tocTab == 2, onClick = { tocTab = 2 }, text = { Text("Highlights") })
+                    Tab(selected = tocTab == 0, onClick = { tocTab = 0 }, text = { Text("Chapters", maxLines = 1, softWrap = false) })
+                    Tab(selected = tocTab == 1, onClick = { tocTab = 1 }, text = { Text("Bookmarks", maxLines = 1, softWrap = false) })
+                    Tab(selected = tocTab == 2, onClick = { tocTab = 2 }, text = { Text("Highlights", maxLines = 1, softWrap = false) })
                 }
                 HorizontalDivider()
                 LazyColumn(
@@ -636,311 +650,403 @@ fun ReaderScreen(
             }
         }
     ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.background)
-    ) {
-        // Core Format Surface (100% immersive until tapped)
-        when (doc.type) {
-            DocumentType.MD -> {
-                MarkdownReaderView(
-                    file = file,
-                    prefs = prefs,
-                    initialScrollY = position.mdScrollOffset,
-                    jumpTarget = jumpTarget,
-                    annotations = decodedAnnotations,
-                    sharedItems = sharedItems,
-                    initialSearchQuery = initialSearchQuery,
-                    onTocLoaded = { tocItems = it },
-                    onTapSurface = {
-                        markActive()
-                        controlsVisible = !controlsVisible
-                    },
-                    onProgressChanged = { prog, scrollY ->
-                        updateProgress(prog, "${(prog * 100).toInt()}%") { it.copy(mdScrollOffset = scrollY) }
-                    },
-                    onTextSelected = { selectedText, parsed ->
-                        markActive()
-                        val idx = parsed.plainText.indexOf(selectedText)
-                        val anchor = if (idx >= 0) {
-                            MarkdownEngine.createAnchor(parsed, idx, idx + selectedText.length)
-                        } else {
-                            DocumentAnchor(
-                                docType = DocumentType.MD,
-                                quotedText = selectedText,
-                                progression = position.progress
-                            )
-                        }
-                        pendingAnchor = anchor
-                        showSelectionPopup = true
-                    },
-                    onTapSharedDots = { quote ->
-                        markActive()
-                        activeSharedDotAnchor = quote
-                    }
-                )
-            }
-
-            DocumentType.PDF -> {
-                PdfReaderView(
-                    file = file,
-                    prefs = prefs,
-                    initialPage = position.pdfPage,
-                    jumpTarget = jumpTarget,
-                    annotations = decodedAnnotations,
-                    sharedItems = sharedItems,
-                    onTocLoaded = { tocItems = it },
-                    onTapSurface = {
-                        markActive()
-                        controlsVisible = !controlsVisible
-                    },
-                    onPageChanged = { page, total ->
-                        val prog = if (total <= 1) 1.0 else page.toDouble() / (total - 1).toDouble()
-                        updateProgress(prog, "Page ${page + 1} / $total") { it.copy(pdfPage = page) }
-                    },
-                    onSelectionAnchor = { anchor ->
-                        markActive()
-                        pendingAnchor = anchor
-                        showSelectionPopup = true
-                    },
-                    onTapSharedDots = { quote ->
-                        markActive()
-                        activeSharedDotAnchor = quote
-                    }
-                )
-            }
-
-            DocumentType.EPUB -> {
-                EpubReaderView(
-                    container = container,
-                    file = file,
-                    prefs = prefs,
-                    initialLocatorJson = position.epubLocatorJson,
-                    jumpTarget = jumpTarget,
-                    annotations = decodedAnnotations,
-                    sharedItems = sharedItems,
-                    onTocLoaded = { tocItems = it },
-                    onTapSurface = {
-                        markActive()
-                        controlsVisible = !controlsVisible
-                    },
-                    onLocatorChanged = { locator ->
-                        val prog = locator.locations.totalProgression ?: 0.0
-                        val label = "${(prog * 100).toInt()}%"
-                        updateProgress(prog, label) { it.copy(epubLocatorJson = locator.toJSON().toString()) }
-                    },
-                    onSelectionAnchor = { anchor ->
-                        markActive()
-                        pendingAnchor = anchor
-                        showSelectionPopup = true
-                    },
-                    onTapSharedItem = { item ->
-                        markActive()
-                        expandedSharedNote = item
-                    }
-                )
-            }
-        }
-
-        // Lithium-inspired High-Contrast Top Bar (hidden until tap)
-        if (controlsVisible) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter),
-                color = barBg.copy(alpha = 0.96f),
-                contentColor = barFg,
-                shadowElevation = 6.dp
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = barFg)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(doc.title, style = MaterialTheme.typography.titleSmall, color = barFg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val remainingWords = ((1.0 - position.progress) * doc.wordCount).toInt().coerceAtLeast(0)
-                        val minutesLeft = (remainingWords / 230).coerceAtLeast(if (remainingWords > 0) 1 else 0)
-                        Text(
-                            "${position.progressLabel.ifBlank { "${(position.progress * 100).toInt()}%" }} · ~$minutesLeft min left",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = barSubtle
-                        )
-                    }
-                    IconButton(onClick = {
-                        tocTab = 0
-                        scope.launch { tocDrawerState.open() }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Table of Contents", tint = barFg)
-                    }
-                    IconButton(onClick = { onOpenSearchForDoc(doc.id) }) {
-                        Icon(Icons.Default.Search, contentDescription = "Search", tint = barFg)
-                    }
-                    IconButton(onClick = {
-                        scope.launch {
-                            val bm = BookmarkItem(
-                                id = UUID.randomUUID().toString(),
-                                docId = doc.id,
-                                author = auth.username.ifBlank { "local" },
-                                createdAt = System.currentTimeMillis(),
-                                updatedAt = System.currentTimeMillis(),
-                                label = position.progressLabel.ifBlank { "${(position.progress * 100).toInt()}%" },
-                                anchor = DocumentAnchor(
-                                    docType = doc.type,
-                                    epubLocatorJson = position.epubLocatorJson,
-                                    pdfPage = position.pdfPage,
-                                    mdStartOffset = position.mdCharOffset,
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.background)
+        ) {
+            when (doc.type) {
+                DocumentType.MD -> {
+                    // MD forces scroll mode
+                    val mdPrefs = remember(prefs) { prefs.copy(readingMode = ReadingMode.SCROLL) }
+                    MarkdownReaderView(
+                        file = file,
+                        prefs = mdPrefs,
+                        initialScrollY = position.mdScrollOffset,
+                        jumpTarget = jumpTarget,
+                        annotations = decodedAnnotations,
+                        sharedItems = sharedItems,
+                        initialSearchQuery = initialSearchQuery,
+                        onTocLoaded = { tocItems = it },
+                        onTapSurface = {
+                            markActive()
+                            controlsVisible = !controlsVisible
+                            Log.d(TAG_READER, "MD toggle controls=$controlsVisible")
+                        },
+                        onProgressChanged = { prog, scrollY ->
+                            updateProgress(prog, "${(prog * 100).toInt()}%") { it.copy(mdScrollOffset = scrollY) }
+                        },
+                        onTextSelected = { selectedText, parsed ->
+                            markActive()
+                            val idx = parsed.plainText.indexOf(selectedText)
+                            val anchor = if (idx >= 0) {
+                                MarkdownEngine.createAnchor(parsed, idx, idx + selectedText.length)
+                            } else {
+                                DocumentAnchor(
+                                    docType = DocumentType.MD,
+                                    quotedText = selectedText,
                                     progression = position.progress
                                 )
-                            )
-                            container.db.bookmarkDao().upsert(bm.toEntity(json))
-                            container.companionManager.syncDocumentPackage(container.db, doc.id)
-                            snackbar.showSnackbar("Bookmark saved")
+                            }
+                            pendingAnchor = anchor
+                            showSelectionPopup = true
+                        },
+                        onTapSharedDots = { quote ->
+                            markActive()
+                            activeSharedDotAnchor = quote
                         }
-                    }) {
-                        Icon(Icons.Default.Bookmark, contentDescription = "Bookmark", tint = barFg)
+                    )
+                }
+
+                DocumentType.PDF -> {
+                    PdfReaderView(
+                        file = file,
+                        prefs = prefs,
+                        initialPage = position.pdfPage,
+                        jumpTarget = jumpTarget,
+                        annotations = decodedAnnotations,
+                        sharedItems = sharedItems,
+                        onTocLoaded = { tocItems = it },
+                        onTapSurface = {
+                            markActive()
+                            controlsVisible = !controlsVisible
+                        },
+                        onPageChanged = { page, total ->
+                            val prog = if (total <= 1) 1.0 else page.toDouble() / (total - 1).toDouble()
+                            updateProgress(prog, "Page ${page + 1} / $total") { it.copy(pdfPage = page) }
+                        },
+                        onSelectionAnchor = { anchor ->
+                            markActive()
+                            pendingAnchor = anchor
+                            showSelectionPopup = true
+                        },
+                        onTapSharedDots = { quote ->
+                            markActive()
+                            activeSharedDotAnchor = quote
+                        }
+                    )
+                }
+
+                DocumentType.EPUB -> {
+                    EpubReaderView(
+                        container = container,
+                        file = file,
+                        prefs = prefs,
+                        initialLocatorJson = position.epubLocatorJson,
+                        jumpTarget = jumpTarget,
+                        annotations = decodedAnnotations,
+                        sharedItems = sharedItems,
+                        onTocLoaded = { tocItems = it },
+                        onTapSurface = {
+                            markActive()
+                            controlsVisible = !controlsVisible
+                            Log.d(TAG_READER, "EPUB toggle controls=$controlsVisible")
+                        },
+                        onLocatorChanged = { locator ->
+                            val prog = locator.locations.totalProgression ?: 0.0
+                            val label = "${(prog * 100).toInt()}%"
+                            updateProgress(prog, label) { it.copy(epubLocatorJson = locator.toJSON().toString()) }
+                        },
+                        onSelectionAnchor = { anchor ->
+                            markActive()
+                            pendingAnchor = anchor
+                            showSelectionPopup = true
+                        },
+                        onTapSharedItem = { item ->
+                            markActive()
+                            expandedSharedNote = item
+                        }
+                    )
+                }
+            }
+
+            // Narrow left-edge swipe strip to open TOC drawer without interfering with page scrolling
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(20.dp)
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { _, dragAmount ->
+                            if (dragAmount > 14f) {
+                                scope.launch { tocDrawerState.open() }
+                            }
+                        }
                     }
-                    IconButton(onClick = { showGroupSheet = true }) {
-                        Icon(Icons.Default.Group, contentDescription = "Group", tint = barFg)
-                    }
-                    IconButton(onClick = {
-                        tocTab = 2
-                        scope.launch { tocDrawerState.open() }
-                    }) {
-                        Icon(
-                            if (unplacedCount > 0) Icons.Default.Warning else Icons.Default.FormatQuote,
-                            contentDescription = "Annotations",
-                            tint = if (unplacedCount > 0) Color(0xFFF59E0B) else barFg
+            )
+
+            // Compact 2-row Top Bar (hidden until tapped)
+            if (controlsVisible) {
+                val remainingWords = ((1.0 - position.progress) * doc.wordCount).toInt().coerceAtLeast(0)
+                val minutesLeft = (remainingWords / 230).coerceAtLeast(if (remainingWords > 0) 1 else 0)
+                val statusSummary = "${position.progressLabel.ifBlank { "${(position.progress * 100).toInt()}%" }} · ~$minutesLeft min left"
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter),
+                    color = barBg.copy(alpha = 0.96f),
+                    contentColor = barFg,
+                    shadowElevation = 6.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = barFg)
+                            }
+                            Text(
+                                doc.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = barFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = {
+                                tocTab = 0
+                                scope.launch { tocDrawerState.open() }
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.List, contentDescription = "Chapters", tint = barFg)
+                            }
+                            IconButton(onClick = { onOpenSearchForDoc(doc.id) }) {
+                                Icon(Icons.Default.Search, contentDescription = "Search", tint = barFg)
+                            }
+                            IconButton(onClick = {
+                                scope.launch {
+                                    val bm = BookmarkItem(
+                                        id = UUID.randomUUID().toString(),
+                                        docId = doc.id,
+                                        author = auth.username.ifBlank { "local" },
+                                        createdAt = System.currentTimeMillis(),
+                                        updatedAt = System.currentTimeMillis(),
+                                        label = position.progressLabel.ifBlank { "${(position.progress * 100).toInt()}%" },
+                                        anchor = DocumentAnchor(
+                                            docType = doc.type,
+                                            epubLocatorJson = position.epubLocatorJson,
+                                            pdfPage = position.pdfPage,
+                                            mdStartOffset = position.mdCharOffset,
+                                            progression = position.progress
+                                        )
+                                    )
+                                    container.db.bookmarkDao().upsert(bm.toEntity(json))
+                                    container.companionManager.syncDocumentPackage(container.db, doc.id)
+                                    snackbar.showSnackbar("Bookmark saved")
+                                }
+                            }) {
+                                Icon(Icons.Default.Bookmark, contentDescription = "Bookmark", tint = barFg)
+                            }
+                            Box {
+                                IconButton(onClick = { showOverflowMenu = true }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "More", tint = barFg)
+                                }
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Reading Group") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showGroupSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            val suffix = if (unplacedCount > 0) " ($unplacedCount unplaced)" else ""
+                                            Text("Annotations$suffix")
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            tocTab = 2
+                                            scope.launch { tocDrawerState.open() }
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Appearance") },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showTypographySheet = true
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            statusSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = barSubtle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 4.dp)
                         )
                     }
-                    IconButton(onClick = { showTypographySheet = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = "Appearance", tint = barFg)
+                }
+
+                // Bottom Bar with Scrubbing Slider & Value Bubble
+                val displayFraction = if (isScrubbing) scrubFraction else position.progress.toFloat().coerceIn(0f, 1f)
+                val totalPdfPages = doc.pageCount.coerceAtLeast(1)
+                val scrubLabel = if (doc.type == DocumentType.PDF) {
+                    val p = (displayFraction * (totalPdfPages - 1)).roundToInt().coerceIn(0, totalPdfPages - 1) + 1
+                    "Page $p / $totalPdfPages"
+                } else {
+                    "${(displayFraction * 100).roundToInt()}%"
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (isScrubbing) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = barBg,
+                            contentColor = barFg,
+                            shadowElevation = 4.dp,
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        ) {
+                            Text(
+                                scrubLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = barBg.copy(alpha = 0.96f),
+                        contentColor = barFg,
+                        shadowElevation = 6.dp
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            Slider(
+                                value = displayFraction,
+                                onValueChange = { v ->
+                                    isScrubbing = true
+                                    scrubFraction = v.coerceIn(0f, 1f)
+                                },
+                                onValueChangeFinished = {
+                                    val frac = scrubFraction.toDouble().coerceIn(0.0, 1.0)
+                                    isScrubbing = false
+                                    jumpTarget = when (doc.type) {
+                                        DocumentType.PDF -> ReaderJumpTarget(
+                                            pdfPage = (frac * (totalPdfPages - 1)).roundToInt().coerceIn(0, totalPdfPages - 1)
+                                        )
+                                        DocumentType.EPUB -> ReaderJumpTarget(epubProgression = frac)
+                                        DocumentType.MD -> ReaderJumpTarget(mdProgression = frac)
+                                    }
+                                }
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(scrubLabel, style = MaterialTheme.typography.labelSmall, color = barSubtle, maxLines = 1)
+                                Text("${doc.wordCount} words", style = MaterialTheme.typography.labelSmall, color = barSubtle, maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
 
-            // Lithium-inspired Bottom Progress Bar (hidden until tap)
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter),
-                color = barBg.copy(alpha = 0.96f),
-                contentColor = barFg,
-                shadowElevation = 6.dp
-            ) {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    LinearProgressIndicator(
-                        progress = { position.progress.toFloat().coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(position.progressLabel.ifBlank { "0%" }, style = MaterialTheme.typography.labelSmall, color = barSubtle)
-                        Text("${doc.wordCount} words", style = MaterialTheme.typography.labelSmall, color = barSubtle)
+            // Instant Floating Selection Popup
+            if (showSelectionPopup && pendingAnchor != null) {
+                val sel = pendingAnchor!!
+                val autoShare = activeGroup != null && (groupShareMap[activeGroup.groupId] ?: false)
+                val existingMatch = decodedAnnotations.firstOrNull { !it.deleted && it.anchor.quotedText == sel.quotedText }
+
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 14.dp, vertical = 22.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = barBg,
+                    contentColor = barFg,
+                    shadowElevation = 10.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "\"${sel.quotedText.take(64)}\"",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = barSubtle,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(onClick = { showSelectionPopup = false }, modifier = Modifier.size(28.dp)) {
+                                Icon(Icons.Default.Close, contentDescription = "Close", tint = barSubtle)
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            HighlightColor.entries.forEach { c ->
+                                val isActive = existingMatch?.color == c
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(c.argb or 0xFF000000))
+                                        .then(
+                                            if (isActive) Modifier.border(2.dp, barFg, CircleShape) else Modifier
+                                        )
+                                        .clickable {
+                                            showSelectionPopup = false
+                                            scope.launch { toggleOrSaveHighlight(sel, c, autoShare) }
+                                        }
+                                )
+                            }
+                            if (existingMatch != null) {
+                                TextButton(onClick = {
+                                    showSelectionPopup = false
+                                    scope.launch { toggleOrSaveHighlight(sel, existingMatch.color, autoShare) }
+                                }) { Text("Clear", color = Color(0xFFF87171), maxLines = 1, softWrap = false) }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            OutlinedButton(onClick = {
+                                showSelectionPopup = false
+                                showNoteEditor = sel
+                            }) { Text("Note", color = barFg, maxLines = 1, softWrap = false) }
+                            OutlinedButton(onClick = {
+                                showSelectionPopup = false
+                                showVoiceRecorderFor = sel
+                            }) { Text("Voice", color = barFg, maxLines = 1, softWrap = false) }
+                            OutlinedButton(onClick = {
+                                showSelectionPopup = false
+                                showQuoteEditor = sel
+                            }) { Text("Quote", color = barFg, maxLines = 1, softWrap = false) }
+                            OutlinedButton(onClick = {
+                                showSelectionPopup = false
+                                showDictionaryFor = sel.quotedText.split(Regex("\\s+")).firstOrNull() ?: sel.quotedText
+                            }) { Text("Define", color = barFg, maxLines = 1, softWrap = false) }
+                        }
                     }
                 }
             }
-        }
 
-        // Instant Floating Selection Popup (appears automatically when text is selected)
-        if (showSelectionPopup && pendingAnchor != null) {
-            val sel = pendingAnchor!!
-            val autoShare = activeGroup != null && (groupShareMap[activeGroup.groupId] ?: false)
-            val existingMatch = decodedAnnotations.firstOrNull { !it.deleted && it.anchor.quotedText == sel.quotedText }
-
-            Surface(
+            SnackbarHost(
+                hostState = snackbar,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 14.dp, vertical = 22.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = barBg,
-                contentColor = barFg,
-                shadowElevation = 10.dp
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            "\"${sel.quotedText.take(64)}\"",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = barSubtle,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        IconButton(onClick = { showSelectionPopup = false }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = barSubtle)
-                        }
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HighlightColor.entries.forEach { c ->
-                            val isActive = existingMatch?.color == c
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(c.argb or 0xFF000000))
-                                    .then(
-                                        if (isActive) Modifier.border(2.dp, barFg, CircleShape) else Modifier
-                                    )
-                                    .clickable {
-                                        showSelectionPopup = false
-                                        scope.launch { toggleOrSaveHighlight(sel, c, autoShare) }
-                                    }
-                            )
-                        }
-                        if (existingMatch != null) {
-                            TextButton(onClick = {
-                                showSelectionPopup = false
-                                scope.launch { toggleOrSaveHighlight(sel, existingMatch.color, autoShare) }
-                            }) { Text("Clear", color = Color(0xFFF87171)) }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        OutlinedButton(onClick = {
-                            showSelectionPopup = false
-                            showNoteEditor = sel
-                        }) { Text("Note", color = barFg) }
-                        OutlinedButton(onClick = {
-                            showSelectionPopup = false
-                            showVoiceRecorderFor = sel
-                        }) { Text("Voice", color = barFg) }
-                        OutlinedButton(onClick = {
-                            showSelectionPopup = false
-                            showQuoteEditor = sel
-                        }) { Text("Quote", color = barFg) }
-                        OutlinedButton(onClick = {
-                            showSelectionPopup = false
-                            showDictionaryFor = sel.quotedText.split(Regex("\\s+")).firstOrNull() ?: sel.quotedText
-                        }) { Text("Define", color = barFg) }
-                    }
-                }
-            }
+                    .padding(16.dp)
+            )
         }
-
-        SnackbarHost(
-            hostState = snackbar,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(16.dp)
-        )
-    }
     }
 
-    // Dictionary Popup
     showDictionaryFor?.let { word ->
         val entries = remember(word) { DictionaryEngine.lookup(word, pendingAnchor?.quotedText.orEmpty()) }
         AlertDialog(
@@ -960,17 +1066,20 @@ fun ReaderScreen(
                             Text("Context: \"${entry.example}\"", style = MaterialTheme.typography.labelSmall)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         pendingAnchor?.let { anchor ->
                             OutlinedButton(onClick = {
                                 showDictionaryFor = null
                                 scope.launch {
                                     toggleOrSaveHighlight(anchor, HighlightColor.AMBER, false)
                                 }
-                            }) { Text("Highlight") }
+                            }) { Text("Highlight", maxLines = 1, softWrap = false) }
                         }
                         Button(onClick = { DictionaryEngine.openGoogleSearch(context, word) }) {
-                            Text("Google Search")
+                            Text("Google Search", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -981,7 +1090,6 @@ fun ReaderScreen(
         )
     }
 
-    // Text Note Editor
     showNoteEditor?.let { anchor ->
         var noteText by remember { mutableStateOf("") }
         var color by remember { mutableStateOf(HighlightColor.AMBER) }
@@ -1033,7 +1141,6 @@ fun ReaderScreen(
         )
     }
 
-    // Quote Vault Save Dialog
     showQuoteEditor?.let { anchor ->
         var commentary by remember { mutableStateOf("") }
         var tagsText by remember { mutableStateOf("") }
@@ -1082,7 +1189,6 @@ fun ReaderScreen(
         )
     }
 
-    // Voice Note Recorder Dialog
     showVoiceRecorderFor?.let { anchor ->
         VoiceRecorderDialog(
             container = container,
@@ -1108,7 +1214,6 @@ fun ReaderScreen(
         )
     }
 
-    // Shared Note Dots Popup
     activeSharedDotAnchor?.let { quoted ->
         val matchingShared = sharedItems.filter {
             !it.deleted && (it.kind == "note" || it.kind == "voice") &&
@@ -1167,7 +1272,6 @@ fun ReaderScreen(
         )
     }
 
-    // Expanded Shared Note + Comments + Reply + Voice Play (preserves anchor & voiceDriveFileId on edit)
     expandedSharedNote?.let { note ->
         val comments = sharedItems.filter { !it.deleted && it.kind == "comment" && it.parentItemId == note.id }
         val existingAnchor = remember(note.anchorJson) {
@@ -1298,7 +1402,6 @@ fun ReaderScreen(
         )
     }
 
-    // Typography & Theme Bottom Sheet
     if (showTypographySheet) {
         ModalBottomSheet(onDismissRequest = { showTypographySheet = false }) {
             TypographySheetContent(
@@ -1309,66 +1412,6 @@ fun ReaderScreen(
         }
     }
 
-    // Annotations & Unplaced List Bottom Sheet
-    if (showAnnotationsSheet) {
-        ModalBottomSheet(onDismissRequest = { showAnnotationsSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-                    .heightIn(max = 420.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("Annotations (${decodedAnnotations.count { !it.deleted }})", style = MaterialTheme.typography.titleMedium)
-                if (unplacedCount > 0) {
-                    Text(
-                        "$unplacedCount unplaced annotation(s) kept safely after document update.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(decodedAnnotations.filter { !it.deleted }, key = { it.id }) { ann ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    if (ann.isUnplaced) {
-                                        Text("Unplaced", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    Text("\"${ann.anchor.quotedText.take(90)}\"", style = MaterialTheme.typography.bodySmall)
-                                    if (ann.noteText.isNotBlank()) {
-                                        Text(ann.noteText, style = MaterialTheme.typography.bodyMedium)
-                                    }
-                                    if (ann.voiceNoteFileName != null) {
-                                        TextButton(onClick = {
-                                            val vf = container.companionManager.localVoiceFileFor(doc.id, ann.voiceNoteFileName)
-                                            container.voiceNoteManager.playFile(vf)
-                                        }) {
-                                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                            Text("Play Voice (${ann.voiceDurationMs / 1000}s)")
-                                        }
-                                    }
-                                }
-                                IconButton(onClick = {
-                                    scope.launch {
-                                        container.db.annotationDao().upsert(ann.copy(deleted = true, updatedAt = System.currentTimeMillis()).toEntity(json))
-                                        container.companionManager.syncDocumentPackage(container.db, doc.id)
-                                    }
-                                }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "Delete")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Group Progress & Sharing Sheet
     if (showGroupSheet) {
         ModalBottomSheet(onDismissRequest = { showGroupSheet = false }) {
             Column(
@@ -1432,28 +1475,37 @@ private fun TypographySheetContent(
                 FilterChip(
                     selected = prefs.themePreset == preset,
                     onClick = { onUpdate { it.copy(themePreset = preset) } },
-                    label = { Text(preset.name.lowercase().replace('_', ' ')) }
+                    label = { Text(preset.name.lowercase().replace('_', ' '), maxLines = 1, softWrap = false) }
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ReadingMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = prefs.readingMode == mode,
-                    onClick = { onUpdate { it.copy(readingMode = mode) } },
-                    label = { Text(mode.name.lowercase()) }
-                )
+        // Only EPUB offers paginated vs scroll; MD forces scroll, PDF uses continuous vertical scroll
+        if (docType == DocumentType.EPUB) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ReadingMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = prefs.readingMode == mode,
+                        onClick = { onUpdate { it.copy(readingMode = mode) } },
+                        label = { Text(mode.name.lowercase(), maxLines = 1, softWrap = false) }
+                    )
+                }
             }
         }
 
         if (docType == DocumentType.PDF) {
             Text("PDF Fit & Filters", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 PdfFitMode.entries.forEach { fit ->
                     FilterChip(
                         selected = prefs.pdfFitMode == fit,
                         onClick = { onUpdate { it.copy(pdfFitMode = fit) } },
-                        label = { Text(fit.name.lowercase().replace('_', ' ')) }
+                        label = { Text(fit.name.lowercase().replace('_', ' '), maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -1465,7 +1517,7 @@ private fun TypographySheetContent(
                     FilterChip(
                         selected = prefs.pdfColorFilter == filter,
                         onClick = { onUpdate { it.copy(pdfColorFilter = filter) } },
-                        label = { Text(filter.name.lowercase().replace('_', ' ')) }
+                        label = { Text(filter.name.lowercase().replace('_', ' '), maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -1492,16 +1544,19 @@ private fun TypographySheetContent(
                     FilterChip(
                         selected = prefs.fontFamily == key,
                         onClick = { onUpdate { it.copy(fontFamily = key) } },
-                        label = { Text(label) }
+                        label = { Text(label, maxLines = 1, softWrap = false) }
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 TextAlignment.entries.forEach { al ->
                     FilterChip(
                         selected = prefs.alignment == al,
                         onClick = { onUpdate { it.copy(alignment = al) } },
-                        label = { Text(al.name.lowercase()) }
+                        label = { Text(al.name.lowercase(), maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -1538,6 +1593,11 @@ private fun MarkdownReaderView(
     val parsed = remember(raw) { MarkdownEngine.parse(raw) }
     val json = remember { Json { ignoreUnknownKeys = true } }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    // Track last loaded html & scrollY so WebView only reloads on actual html changes
+    var lastLoadedHtml by remember { mutableStateOf("") }
+    var pendingRestoreScrollY by remember(file.absolutePath) { mutableIntStateOf(initialScrollY) }
+    var initialRestoreDone by remember(file.absolutePath) { mutableStateOf(false) }
 
     LaunchedEffect(parsed) {
         val len = parsed.plainText.length.coerceAtLeast(1)
@@ -1578,7 +1638,6 @@ private fun MarkdownReaderView(
     }
 
     var lastReportedSelection by remember { mutableStateOf("") }
-    var restoredInitialScroll by remember(file.absolutePath) { mutableStateOf(false) }
 
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -1590,13 +1649,17 @@ private fun MarkdownReaderView(
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
                 settings.javaScriptEnabled = true
+                settings.allowFileAccess = true
                 webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, url: String?) {
-                        if (!restoredInitialScroll && initialScrollY > 0) {
-                            restoredInitialScroll = true
-                            view?.postDelayed({ view.scrollTo(0, initialScrollY) }, 80L)
+                        val restoreY = pendingRestoreScrollY
+                        if (restoreY > 0) {
+                            view?.postDelayed({
+                                view.scrollTo(0, restoreY)
+                                initialRestoreDone = true
+                            }, 80L)
                         } else {
-                            restoredInitialScroll = true
+                            initialRestoreDone = true
                         }
                         if (!initialSearchQuery.isNullOrBlank()) {
                             view?.findAllAsync(initialSearchQuery)
@@ -1627,7 +1690,7 @@ private fun MarkdownReaderView(
                     "PapyrusBridge"
                 )
                 setOnScrollChangeListener { v, _, scrollY, _, _ ->
-                    if (!restoredInitialScroll) return@setOnScrollChangeListener
+                    if (!initialRestoreDone) return@setOnScrollChangeListener
                     @Suppress("DEPRECATION")
                     val contentH = (contentHeight * scale).toInt().coerceAtLeast(1)
                     val maxScroll = (contentH - v.height).coerceAtLeast(1)
@@ -1637,34 +1700,15 @@ private fun MarkdownReaderView(
             }
         },
         update = { webView ->
-            webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+            if (html != lastLoadedHtml) {
+                if (lastLoadedHtml.isNotEmpty()) {
+                    pendingRestoreScrollY = webView.scrollY
+                }
+                lastLoadedHtml = html
+                webView.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", null)
+            }
         }
     )
-}
-
-private fun computeDrawnPageRect(container: IntSize, bmpWidth: Int, bmpHeight: Int, fitMode: PdfFitMode): Rect {
-    if (container.width <= 0 || container.height <= 0 || bmpWidth <= 0 || bmpHeight <= 0) {
-        return Rect(0f, 0f, container.width.toFloat(), container.height.toFloat())
-    }
-    val cw = container.width.toFloat()
-    val ch = container.height.toFloat()
-    val aspect = bmpWidth.toFloat() / bmpHeight.toFloat()
-    return if (fitMode == PdfFitMode.FIT_WIDTH) {
-        val drawnH = cw / aspect
-        val top = ((ch - drawnH) / 2f).coerceAtLeast(0f)
-        Rect(0f, top, cw, top + drawnH)
-    } else {
-        val containerAspect = cw / ch
-        if (aspect > containerAspect) {
-            val drawnH = cw / aspect
-            val top = (ch - drawnH) / 2f
-            Rect(0f, top, cw, top + drawnH)
-        } else {
-            val drawnW = ch * aspect
-            val left = (cw - drawnW) / 2f
-            Rect(left, 0f, left + drawnW, ch)
-        }
-    }
 }
 
 @Composable
@@ -1681,48 +1725,93 @@ private fun PdfReaderView(
     onSelectionAnchor: (DocumentAnchor) -> Unit,
     onTapSharedDots: (String) -> Unit
 ) {
-    var totalPages by remember { mutableIntStateOf(1) }
-    var pageIndex by remember(file.absolutePath) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
-    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var pageText by remember { mutableStateOf<PdfPageText?>(null) }
-    var selectionStartWord by remember { mutableStateOf<Int?>(null) }
-    var selectionEndWord by remember { mutableStateOf<Int?>(null) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var pan by remember { mutableStateOf(Offset.Zero) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
     val density = LocalDensity.current
     val json = remember { Json { ignoreUnknownKeys = true } }
+    val listState = rememberLazyListState()
+
+    var totalPages by remember { mutableIntStateOf(1) }
+    var initialScrollDone by remember(file.absolutePath) { mutableStateOf(false) }
+
+    // Pinch & double-tap zoom applied across the continuous vertical page list
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var panX by remember { mutableFloatStateOf(0f) }
+    var viewportWidthPx by remember { mutableIntStateOf(1080) }
+
+    // LRU bitmap cache with safe eviction and disposal
+    val renderedPages = remember(file.absolutePath) { mutableStateMapOf<Int, Bitmap>() }
+    val bitmapCache = remember(file.absolutePath) {
+        object : LruCache<Int, Bitmap>(8) {
+            override fun entryRemoved(evicted: Boolean, key: Int, oldValue: Bitmap, newValue: Bitmap?) {
+                if (evicted && renderedPages[key] === oldValue) {
+                    renderedPages.remove(key)
+                }
+            }
+        }
+    }
+    val pageTexts = remember(file.absolutePath) { mutableStateMapOf<Int, PdfPageText>() }
+    val pageAspectRatios = remember(file.absolutePath) { mutableStateMapOf<Int, Float>() }
+
+    var selectionPage by remember { mutableIntStateOf(-1) }
+    var selectionStartWord by remember { mutableStateOf<Int?>(null) }
+    var selectionEndWord by remember { mutableStateOf<Int?>(null) }
+
+    DisposableEffect(file.absolutePath) {
+        onDispose {
+            val snap = bitmapCache.snapshot().values.toList()
+            bitmapCache.evictAll()
+            renderedPages.clear()
+            snap.forEach { if (!it.isRecycled) it.recycle() }
+        }
+    }
 
     LaunchedEffect(file.absolutePath) {
-        if (file.exists()) {
-            totalPages = PdfEngine.getPageCount(file).coerceAtLeast(1)
-            pageIndex = pageIndex.coerceIn(0, totalPages - 1)
-            val outline = PdfEngine.extractOutline(file)
-            onTocLoaded(
-                outline.mapIndexed { idx, entry ->
-                    ReaderTocItem(
-                        id = "pdf_${idx}_${entry.pageIndex}",
-                        title = "${entry.title} (p.${entry.pageIndex + 1})",
-                        level = entry.level,
-                        pdfPage = entry.pageIndex
-                    )
-                }
-            )
-        }
+        if (!file.exists()) return@LaunchedEffect
+        val count = PdfEngine.getPageCount(file).coerceAtLeast(1)
+        totalPages = count
+        val outline = PdfEngine.extractOutline(file)
+        onTocLoaded(
+            outline.mapIndexed { idx, entry ->
+                ReaderTocItem(
+                    id = "pdf_${idx}_${entry.pageIndex}",
+                    title = "${entry.title} (p.${entry.pageIndex + 1})",
+                    level = entry.level,
+                    pdfPage = entry.pageIndex
+                )
+            }
+        )
+        val startPage = initialPage.coerceIn(0, count - 1)
+        listState.scrollToItem(startPage)
+        initialScrollDone = true
+        onPageChanged(startPage, count)
     }
 
     LaunchedEffect(jumpTarget?.nonce) {
         val targetPage = jumpTarget?.pdfPage ?: return@LaunchedEffect
-        pageIndex = targetPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+        val clamped = targetPage.coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+        listState.scrollToItem(clamped)
     }
 
-    LaunchedEffect(file.absolutePath, pageIndex) {
-        if (file.exists()) {
-            bitmap = PdfEngine.renderPageBitmap(file, pageIndex)
-            pageText = PdfEngine.extractPageWords(file, pageIndex)
-            selectionStartWord = null
-            selectionEndWord = null
-            onPageChanged(pageIndex, totalPages)
+    // Track most-visible page index cleanly
+    val mostVisiblePage by remember {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            val visible = layout.visibleItemsInfo
+            if (visible.isEmpty()) 0
+            else {
+                val vpStart = layout.viewportStartOffset
+                val vpEnd = layout.viewportEndOffset
+                visible.maxByOrNull { item ->
+                    val s = maxOf(item.offset, vpStart)
+                    val e = minOf(item.offset + item.size, vpEnd)
+                    (e - s).coerceAtLeast(0)
+                }?.index ?: listState.firstVisibleItemIndex
+            }
+        }
+    }
+
+    LaunchedEffect(mostVisiblePage, totalPages, initialScrollDone) {
+        if (initialScrollDone) {
+            onPageChanged(mostVisiblePage.coerceIn(0, (totalPages - 1).coerceAtLeast(0)), totalPages)
         }
     }
 
@@ -1755,152 +1844,189 @@ private fun PdfReaderView(
         }
     }
 
-    val pageAnns = remember(annotations, pageIndex) {
-        annotations.filter { !it.deleted && !it.isUnplaced && it.anchor.pdfPage == pageIndex }
-    }
-    val pageShared = remember(sharedItems, pageIndex) {
-        sharedItems.filter { !it.deleted && (it.kind == "note" || it.kind == "voice") }
-            .mapNotNull { item ->
-                val a = item.anchorJson?.let { runCatching { json.decodeFromString(DocumentAnchor.serializer(), it) }.getOrNull() }
-                if (a?.pdfPage == pageIndex) item to a else null
-            }
-    }
+    val cropScale = 1f / (1f - prefs.pdfMarginCrop * 2f).coerceAtLeast(0.4f)
+    val effectiveScale = zoom * cropScale
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        val bmp = bitmap
-        if (bmp != null) {
-            val cropScale = 1f / (1f - prefs.pdfMarginCrop * 2f).coerceAtLeast(0.4f)
-            val pageRect = remember(boxSize, bmp.width, bmp.height, prefs.pdfFitMode) {
-                computeDrawnPageRect(boxSize, bmp.width, bmp.height, prefs.pdfFitMode)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { viewportWidthPx = it.width.coerceAtLeast(720) }
+            .pointerInput(Unit) {
+                detectTransformGestures { _, panDelta, zoomDelta, _ ->
+                    val nextZoom = (zoom * zoomDelta).coerceIn(1f, 4f)
+                    zoom = nextZoom
+                    val maxPanX = ((viewportWidthPx * (nextZoom * cropScale - 1f)) / 2f).coerceAtLeast(0f)
+                    panX = if (nextZoom * cropScale > 1.02f) (panX + panDelta.x).coerceIn(-maxPanX, maxPanX) else 0f
+                }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { boxSize = it }
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, panDelta, zoomDelta, _ ->
-                            zoom = (zoom * zoomDelta).coerceIn(1f, 4f)
-                            pan = if (zoom > 1.02f) pan + panDelta else Offset.Zero
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { onTapSurface() },
+                    onDoubleTap = {
+                        if (zoom > 1.2f) {
+                            zoom = 1f
+                            panX = 0f
+                        } else {
+                            zoom = 2.2f
                         }
                     }
-                    .pointerInput(pageText, pageRect) {
-                        detectTapGestures(
-                            onTap = { onTapSurface() },
-                            onLongPress = { offset ->
-                                val pt = pageText ?: return@detectTapGestures
-                                val nx = ((offset.x - pageRect.left) / pageRect.width.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                val ny = ((offset.y - pageRect.top) / pageRect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                                val word = PdfEngine.findWordAt(pt.words, nx, ny)
-                                if (word != null) {
-                                    val prevStart = selectionStartWord
-                                    if (prevStart == null) {
-                                        selectionStartWord = word.wordIndex
-                                        selectionEndWord = word.wordIndex
+                )
+            }
+    ) {
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(
+                    scaleX = effectiveScale,
+                    scaleY = effectiveScale,
+                    translationX = panX
+                )
+        ) {
+            items(totalPages, key = { it }) { pageIdx ->
+                val zoomMultiplier = if (zoom > 1.35f) zoom.coerceAtMost(2.2f) else 1.35f
+                val targetRenderW = (viewportWidthPx * zoomMultiplier).toInt().coerceIn(1080, 2400)
+                LaunchedEffect(pageIdx, targetRenderW) {
+                    val existing = bitmapCache.get(pageIdx)
+                    if ((existing == null || existing.isRecycled || existing.width < (targetRenderW * 0.85f).toInt()) && file.exists()) {
+                        val bmp = PdfEngine.renderPageBitmap(file, pageIdx, targetWidthPx = targetRenderW)
+                        bitmapCache.put(pageIdx, bmp)
+                        renderedPages[pageIdx] = bmp
+                        pageAspectRatios[pageIdx] = bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1f)
+                    }
+                    if (!pageTexts.containsKey(pageIdx) && file.exists()) {
+                        pageTexts[pageIdx] = PdfEngine.extractPageWords(file, pageIdx)
+                    }
+                }
+
+                val bmp = renderedPages[pageIdx]
+                val aspect = pageAspectRatios[pageIdx] ?: 0.707f
+                val pageAnns = remember(annotations, pageIdx) {
+                    annotations.filter { !it.deleted && !it.isUnplaced && it.anchor.pdfPage == pageIdx }
+                }
+                val pageShared = remember(sharedItems, pageIdx) {
+                    sharedItems.filter { !it.deleted && (it.kind == "note" || it.kind == "voice") }
+                        .mapNotNull { item ->
+                            val a = item.anchorJson?.let { runCatching { json.decodeFromString(DocumentAnchor.serializer(), it) }.getOrNull() }
+                            if (a?.pdfPage == pageIdx) item to a else null
+                        }
+                }
+
+                var pageBoxSize by remember { mutableStateOf(IntSize.Zero) }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (prefs.pdfFitMode == PdfFitMode.FIT_PAGE) 16.dp else 0.dp)
+                        .aspectRatio(aspect)
+                        .background(Color.White)
+                        .onSizeChanged { pageBoxSize = it }
+                        .pointerInput(pageIdx) {
+                            detectTapGestures(
+                                onTap = { onTapSurface() },
+                                onDoubleTap = {
+                                    if (zoom > 1.2f) {
+                                        zoom = 1f
+                                        panX = 0f
                                     } else {
-                                        selectionEndWord = word.wordIndex
-                                        val anchor = PdfEngine.buildSelectionAnchor(pt, prevStart, word.wordIndex, totalPages)
-                                        if (anchor != null) onSelectionAnchor(anchor)
+                                        zoom = 2.2f
+                                    }
+                                },
+                                onLongPress = { offset ->
+                                    val pt = pageTexts[pageIdx] ?: return@detectTapGestures
+                                    val pw = pageBoxSize.width.toFloat().coerceAtLeast(1f)
+                                    val ph = pageBoxSize.height.toFloat().coerceAtLeast(1f)
+                                    val nx = (offset.x / pw).coerceIn(0f, 1f)
+                                    val ny = (offset.y / ph).coerceIn(0f, 1f)
+                                    val word = PdfEngine.findWordAt(pt.words, nx, ny)
+                                    if (word != null) {
+                                        if (selectionPage != pageIdx || selectionStartWord == null) {
+                                            selectionPage = pageIdx
+                                            selectionStartWord = word.wordIndex
+                                            selectionEndWord = word.wordIndex
+                                        } else {
+                                            selectionEndWord = word.wordIndex
+                                            val anchor = PdfEngine.buildSelectionAnchor(pt, selectionStartWord!!, word.wordIndex, totalPages)
+                                            if (anchor != null) onSelectionAnchor(anchor)
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                ) {
+                    if (bmp != null && !bmp.isRecycled) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "PDF Page ${pageIdx + 1}",
+                            contentScale = ContentScale.FillBounds,
+                            colorFilter = colorFilter,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        pageAnns.forEach { ann ->
+                            val c = Color(ann.color.argb)
+                            ann.anchor.pdfRects.forEach { r ->
+                                drawRect(
+                                    color = c,
+                                    topLeft = Offset(r.left * size.width, r.top * size.height),
+                                    size = Size((r.right - r.left) * size.width, (r.bottom - r.top) * size.height)
+                                )
+                            }
+                        }
+                        if (selectionPage == pageIdx) {
+                            val s = selectionStartWord
+                            val e = selectionEndWord
+                            val pt = pageTexts[pageIdx]
+                            if (s != null && e != null && pt != null) {
+                                val lo = minOf(s, e).coerceIn(0, pt.words.lastIndex)
+                                val hi = maxOf(s, e).coerceIn(lo, pt.words.lastIndex)
+                                PdfEngine.mergeLineRects(pt.words.subList(lo, hi + 1)).forEach { r ->
+                                    drawRect(
+                                        color = Color(0x553B82F6),
+                                        topLeft = Offset(r.left * size.width, r.top * size.height),
+                                        size = Size((r.right - r.left) * size.width, (r.bottom - r.top) * size.height)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val halfTargetPx = with(density) { 24.dp.toPx() }
+                    val pw = pageBoxSize.width.toFloat()
+                    val ph = pageBoxSize.height.toFloat()
+                    if (pw > 0f && ph > 0f) {
+                        val groupedByQuote = pageShared.groupBy { it.second.quotedText }
+                        groupedByQuote.forEach { (quote, list) ->
+                            val rect = list.first().second.pdfRects.firstOrNull() ?: return@forEach
+                            val dotCount = list.map { it.first.author }.distinct().size.coerceIn(1, 3)
+                            val px = (rect.left * pw - halfTargetPx / 2f).roundToInt().coerceAtLeast(0)
+                            val py = (rect.top * ph - halfTargetPx).roundToInt().coerceAtLeast(0)
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(px, py) }
+                                    .size(48.dp)
+                                    .clickable { onTapSharedDots(quote) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    repeat(dotCount) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFF97316))
+                                        )
                                     }
                                 }
                             }
-                        )
-                    }
-                    .graphicsLayer(
-                        scaleX = zoom * cropScale,
-                        scaleY = zoom * cropScale,
-                        translationX = pan.x,
-                        translationY = pan.y
-                    )
-            ) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "PDF Page ${pageIndex + 1}",
-                    contentScale = if (prefs.pdfFitMode == PdfFitMode.FIT_PAGE) ContentScale.Fit else ContentScale.FillWidth,
-                    colorFilter = colorFilter,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    pageAnns.forEach { ann ->
-                        val c = Color(ann.color.argb)
-                        ann.anchor.pdfRects.forEach { r ->
-                            drawRect(
-                                color = c,
-                                topLeft = Offset(
-                                    pageRect.left + r.left * pageRect.width,
-                                    pageRect.top + r.top * pageRect.height
-                                ),
-                                size = Size(
-                                    (r.right - r.left) * pageRect.width,
-                                    (r.bottom - r.top) * pageRect.height
-                                )
-                            )
-                        }
-                    }
-                    val s = selectionStartWord
-                    val e = selectionEndWord
-                    val pt = pageText
-                    if (s != null && e != null && pt != null) {
-                        val lo = minOf(s, e).coerceIn(0, pt.words.lastIndex)
-                        val hi = maxOf(s, e).coerceIn(lo, pt.words.lastIndex)
-                        PdfEngine.mergeLineRects(pt.words.subList(lo, hi + 1)).forEach { r ->
-                            drawRect(
-                                color = Color(0x553B82F6),
-                                topLeft = Offset(
-                                    pageRect.left + r.left * pageRect.width,
-                                    pageRect.top + r.top * pageRect.height
-                                ),
-                                size = Size(
-                                    (r.right - r.left) * pageRect.width,
-                                    (r.bottom - r.top) * pageRect.height
-                                )
-                            )
-                        }
-                    }
-                }
-                // Orange shared-note dots mapped directly to the drawn page rect with 48dp touch targets
-                val halfTargetPx = with(density) { 24.dp.toPx() }
-                val groupedByQuote = pageShared.groupBy { it.second.quotedText }
-                groupedByQuote.forEach { (quote, list) ->
-                    val rect = list.first().second.pdfRects.firstOrNull() ?: return@forEach
-                    val dotCount = list.map { it.first.author }.distinct().size.coerceIn(1, 3)
-                    val px = (pageRect.left + rect.left * pageRect.width - halfTargetPx / 2f).roundToInt().coerceAtLeast(0)
-                    val py = (pageRect.top + rect.top * pageRect.height - halfTargetPx).roundToInt().coerceAtLeast(0)
-                    Box(
-                        modifier = Modifier
-                            .offset { IntOffset(px, py) }
-                            .size(48.dp)
-                            .clickable { onTapSharedDots(quote) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            repeat(dotCount) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFF97316))
-                                )
-                            }
                         }
                     }
                 }
             }
-        }
-
-        // Subtle left/right page turn arrows
-        IconButton(
-            enabled = pageIndex > 0,
-            onClick = { pageIndex -= 1 },
-            modifier = Modifier.align(Alignment.CenterStart).padding(4.dp)
-        ) {
-            if (pageIndex > 0) Icon(Icons.Default.ChevronLeft, contentDescription = "Previous page", tint = Color.Gray.copy(alpha = 0.55f))
-        }
-        IconButton(
-            enabled = pageIndex < totalPages - 1,
-            onClick = { pageIndex += 1 },
-            modifier = Modifier.align(Alignment.CenterEnd).padding(4.dp)
-        ) {
-            if (pageIndex < totalPages - 1) Icon(Icons.Default.ChevronRight, contentDescription = "Next page", tint = Color.Gray.copy(alpha = 0.55f))
         }
     }
 }
@@ -1926,8 +2052,10 @@ private fun EpubReaderView(
     var publication by remember { mutableStateOf<Publication?>(null) }
     var openError by remember { mutableStateOf<String?>(null) }
     var navigatorFragment by remember { mutableStateOf<EpubNavigatorFragment?>(null) }
+    var registeredForFrag by remember { mutableStateOf<EpubNavigatorFragment?>(null) }
     val fragmentContainerId = remember { ViewGroup.generateViewId() }
     var lastEmittedSelection by remember { mutableStateOf("") }
+    var isTouching by remember { mutableStateOf(false) }
 
     LaunchedEffect(file.absolutePath) {
         openError = null
@@ -1954,10 +2082,14 @@ private fun EpubReaderView(
     LaunchedEffect(jumpTarget?.nonce, navigatorFragment) {
         val nav = navigatorFragment ?: return@LaunchedEffect
         val jt = jumpTarget ?: return@LaunchedEffect
+        val pub = publication ?: return@LaunchedEffect
         when {
             jt.epubLink != null -> nav.go(jt.epubLink, animated = true)
             !jt.epubLocatorJson.isNullOrBlank() -> {
                 container.readiumEngine.parseLocator(jt.epubLocatorJson)?.let { nav.go(it, animated = true) }
+            }
+            jt.epubProgression != null -> {
+                container.readiumEngine.locateProgression(pub, jt.epubProgression)?.let { nav.go(it, animated = false) }
             }
         }
     }
@@ -1972,6 +2104,7 @@ private fun EpubReaderView(
                 fm.beginTransaction().remove(existing).commitNowAllowingStateLoss()
             }
             navigatorFragment = null
+            registeredForFrag = null
             pub?.close()
         }
     }
@@ -2060,36 +2193,81 @@ private fun EpubReaderView(
                 ) as EpubNavigatorFragment).also {
                     fm.beginTransaction().replace(fragmentContainerId, it).commitNowAllowingStateLoss()
                 }
-                frag.addInputListener(object : InputListener {
-                    override fun onTap(event: TapEvent): Boolean {
-                        onTapSurface()
-                        return false
-                    }
-                })
-                frag.addDecorationListener("shared_notes", object : DecorableNavigator.Listener {
-                    override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
-                        val id = event.decoration.id.removePrefix("shared_")
-                        val item = sharedItems.firstOrNull { it.id == id } ?: return false
-                        onTapSharedItem(item)
-                        return true
-                    }
-                })
                 navigatorFragment = frag
             }
+        }
+
+        val currentMode by rememberUpdatedState(prefs.readingMode)
+        val currentSharedItems by rememberUpdatedState(sharedItems)
+        val currentOnTapSurface by rememberUpdatedState(onTapSurface)
+        val currentOnTapSharedItem by rememberUpdatedState(onTapSharedItem)
+
+        // Register listeners once per fragment instance and keep touch guard synced to readingMode
+        DisposableEffect(navigatorFragment, prefs.readingMode) {
+            val frag = navigatorFragment
+            if (frag != null) {
+                if (registeredForFrag !== frag) {
+                    registeredForFrag = frag
+                    val inputListener = object : InputListener {
+                        override fun onTap(event: TapEvent): Boolean {
+                            val vw = frag.view?.width?.toFloat()?.coerceAtLeast(1f) ?: 1000f
+                            val xRatio = event.point.x / vw
+                            Log.d(TAG_READER, "EPUB InputListener.onTap xRatio=$xRatio mode=$currentMode")
+                            if (currentMode == ReadingMode.PAGINATED) {
+                                if (xRatio < 0.20f) {
+                                    frag.goBackward(animated = true)
+                                    return true
+                                }
+                                if (xRatio > 0.80f) {
+                                    frag.goForward(animated = true)
+                                    return true
+                                }
+                            }
+                            currentOnTapSurface()
+                            return true
+                        }
+                    }
+                    frag.addInputListener(inputListener)
+                    frag.addDecorationListener("shared_notes", object : DecorableNavigator.Listener {
+                        override fun onDecorationActivated(event: DecorableNavigator.OnActivatedEvent): Boolean {
+                            val id = event.decoration.id.removePrefix("shared_")
+                            val item = currentSharedItems.firstOrNull { it.id == id } ?: return false
+                            currentOnTapSharedItem(item)
+                            return true
+                        }
+                    })
+                }
+                frag.view?.post {
+                    applyEpubWebViewTouchGuard(
+                        root = frag.view,
+                        scrollModeOnly = currentMode == ReadingMode.SCROLL,
+                        onTouchState = { touching -> isTouching = touching }
+                    )
+                }
+            }
+            onDispose { }
         }
 
         LaunchedEffect(navigatorFragment) {
             val frag = navigatorFragment ?: return@LaunchedEffect
             frag.currentLocator.collect { loc ->
                 onLocatorChanged(loc)
+                frag.view?.post {
+                    applyEpubWebViewTouchGuard(
+                        root = frag.view,
+                        scrollModeOnly = currentMode == ReadingMode.SCROLL,
+                        onTouchState = { touching -> isTouching = touching }
+                    )
+                }
             }
         }
 
-        // Automatically detect EPUB text selection and pop up annotation actions (no persistent button needed)
+        // Non-spamming selection check paused while touching/scrolling
         LaunchedEffect(navigatorFragment) {
             val frag = navigatorFragment ?: return@LaunchedEffect
             while (true) {
-                delay(450)
+                delay(900)
+                if (isTouching) continue
                 val sel = runCatching { frag.currentSelection() }.getOrNull()
                 val quote = sel?.locator?.text?.highlight?.trim().orEmpty()
                 if (quote.length >= 2 && quote != lastEmittedSelection) {
@@ -2252,7 +2430,31 @@ private fun VoiceRecorderDialog(
                 container.voiceNoteManager.release()
                 targetFile.delete()
                 onDismiss()
-            }) { Text("Delete & Close") }
+            }) { Text("Delete & Close", maxLines = 1, softWrap = false) }
         }
     )
+}
+
+private fun applyEpubWebViewTouchGuard(
+    root: View?,
+    scrollModeOnly: Boolean,
+    onTouchState: (Boolean) -> Unit
+) {
+    if (root == null) return
+    if (root is WebView) {
+        root.setOnTouchListener { v, ev ->
+            val touching = ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_MOVE
+            onTouchState(touching)
+            if (scrollModeOnly) {
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+            }
+            false
+        }
+        return
+    }
+    if (root is ViewGroup) {
+        for (i in 0 until root.childCount) {
+            applyEpubWebViewTouchGuard(root.getChildAt(i), scrollModeOnly, onTouchState)
+        }
+    }
 }

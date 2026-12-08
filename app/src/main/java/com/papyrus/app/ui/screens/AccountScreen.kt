@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +54,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccountScreen(container: AppContainer) {
     val context = LocalContext.current
@@ -139,10 +142,25 @@ fun AccountScreen(container: AppContainer) {
                     "Reading and private annotations stay offline without an account. Sign in to use Friends, Reading Groups, and Chat.",
                     style = MaterialTheme.typography.bodySmall
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = mode == "login", onClick = { mode = "login"; otpRequested = false }, label = { Text("Sign In") })
-                    FilterChip(selected = mode == "signup", onClick = { mode = "signup"; otpRequested = false }, label = { Text("Sign Up") })
-                    FilterChip(selected = mode == "reset", onClick = { mode = "reset"; otpRequested = false }, label = { Text("Forgot Password") })
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = mode == "login",
+                        onClick = { mode = "login"; otpRequested = false },
+                        label = { Text("Sign In", maxLines = 1, softWrap = false) }
+                    )
+                    FilterChip(
+                        selected = mode == "signup",
+                        onClick = { mode = "signup"; otpRequested = false },
+                        label = { Text("Sign Up", maxLines = 1, softWrap = false) }
+                    )
+                    FilterChip(
+                        selected = mode == "reset",
+                        onClick = { mode = "reset"; otpRequested = false },
+                        label = { Text("Forgot Password", maxLines = 1, softWrap = false) }
+                    )
                 }
 
                 when (mode) {

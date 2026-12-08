@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,14 +29,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.papyrus.app.AppContainer
 import com.papyrus.app.model.ReaderPreferences
 import com.papyrus.app.model.ThemePreset
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     container: AppContainer,
@@ -84,12 +89,21 @@ fun SettingsScreen(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Default Reader Theme", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     ThemePreset.entries.forEach { preset ->
                         FilterChip(
                             selected = prefs.themePreset == preset,
                             onClick = { scope.launch { container.settings.updateReaderPreferences { it.copy(themePreset = preset) } } },
-                            label = { Text(preset.name.lowercase().replace('_', ' ')) }
+                            label = {
+                                Text(
+                                    preset.name.lowercase().replaceFirstChar { it.uppercase() }.replace('_', ' '),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         )
                     }
                 }
@@ -117,9 +131,16 @@ fun SettingsScreen(
                     "Stored privately at filesDir/papyrus_data/*.papyrus. Export regularly before uninstalling.",
                     style = MaterialTheme.typography.bodySmall
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { exportLauncher.launch("papyrus_backup.zip") }) { Text("Export All") }
-                    OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) { Text("Import") }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Button(onClick = { exportLauncher.launch("papyrus_backup.zip") }) {
+                        Text("Export All", maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
+                        Text("Import", maxLines = 1, softWrap = false)
+                    }
                 }
                 OutlinedButton(onClick = {
                     scope.launch {
@@ -134,9 +155,21 @@ fun SettingsScreen(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Watched Folders (${folders.size})", style = MaterialTheme.typography.titleMedium)
                 folders.forEach { uriStr ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(Uri.parse(uriStr).lastPathSegment ?: uriStr, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = { scope.launch { container.settings.removeFolderUri(uriStr) } }) { Text("Remove") }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            Uri.parse(uriStr).lastPathSegment ?: uriStr,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        OutlinedButton(onClick = { scope.launch { container.settings.removeFolderUri(uriStr) } }) {
+                            Text("Remove", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }

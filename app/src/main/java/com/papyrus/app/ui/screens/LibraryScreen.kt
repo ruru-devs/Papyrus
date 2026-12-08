@@ -1,15 +1,22 @@
 package com.papyrus.app.ui.screens
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,18 +30,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -48,6 +60,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -62,6 +75,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.papyrus.app.AppContainer
 import com.papyrus.app.data.companion.toEntity
@@ -80,6 +94,7 @@ private enum class LibrarySort(val label: String) {
     PROGRESS("Progress")
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     container: AppContainer,
@@ -103,6 +118,12 @@ fun LibraryScreen(
 
     var pendingChangedImport by remember { mutableStateOf<ImportOutcome.ChangedFileNeedsConfirmation?>(null) }
     var editingDoc by remember { mutableStateOf<DocumentMetadata?>(null) }
+    var selectedDocIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showRemoveSelectedConfirm by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = selectedDocIds.isNotEmpty()) {
+        selectedDocIds = emptySet()
+    }
 
     val allCollections = remember(docs) { docs.flatMap { it.collections }.distinct().sorted() }
     val allTags = remember(docs) { docs.flatMap { it.tags }.distinct().sorted() }
@@ -169,6 +190,86 @@ fun LibraryScreen(
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            if (selectedDocIds.isNotEmpty()) {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { selectedDocIds = emptySet() }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                        }
+                    },
+                    title = {
+                        Text(
+                            "${selectedDocIds.size} selected",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    actions = {
+                        if (selectedDocIds.size == 1) {
+                            IconButton(onClick = {
+                                editingDoc = docs.firstOrNull { it.id == selectedDocIds.first() }
+                                selectedDocIds = emptySet()
+                            }) {
+                                Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Organize")
+                            }
+                        }
+                        IconButton(onClick = {
+                            scope.launch {
+                                val chosen = docs.filter { it.id in selectedDocIds }
+                                if (chosen.isEmpty()) return@launch
+                                runCatching {
+                                    val uris = ArrayList<Uri>()
+                                    val mimes = mutableSetOf<String>()
+                                    chosen.forEach { d ->
+                                        val cached = container.libraryImporter.ensureCachedFile(d)
+                                        val contentUri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            cached
+                                        )
+                                        uris.add(contentUri)
+                                        mimes.add(
+                                            when (d.type) {
+                                                DocumentType.EPUB -> "application/epub+zip"
+                                                DocumentType.PDF -> "application/pdf"
+                                                DocumentType.MD -> "text/markdown"
+                                            }
+                                        )
+                                    }
+                                    val intent = if (uris.size == 1) {
+                                        Intent(Intent.ACTION_SEND).apply {
+                                            type = mimes.first()
+                                            putExtra(Intent.EXTRA_STREAM, uris.first())
+                                            putExtra(Intent.EXTRA_SUBJECT, chosen.first().title)
+                                            clipData = ClipData.newRawUri(chosen.first().title, uris.first())
+                                        }
+                                    } else {
+                                        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                            type = if (mimes.size == 1) mimes.first() else "*/*"
+                                            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                                            val clip = ClipData.newRawUri(chosen.first().title, uris.first())
+                                            uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+                                            clipData = clip
+                                        }
+                                    }
+                                    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    context.startActivity(Intent.createChooser(intent, "Share ${chosen.size} document(s)"))
+                                    selectedDocIds = emptySet()
+                                }.onFailure { err ->
+                                    snackbarHostState.showSnackbar("Share failed: ${err.message ?: "unknown error"}")
+                                }
+                            }
+                        }) {
+                            Icon(Icons.Default.Share, contentDescription = "Share")
+                        }
+                        IconButton(onClick = { showRemoveSelectedConfirm = true }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove")
+                        }
+                    }
+                )
+            }
+        },
         floatingActionButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FloatingActionButton(
@@ -237,7 +338,13 @@ fun LibraryScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${folderUris.size} watched folder(s)", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "${folderUris.size} watched folder(s)",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         TextButton(onClick = {
                             scope.launch {
                                 var count = 0
@@ -248,7 +355,7 @@ fun LibraryScreen(
                                 snackbarHostState.showSnackbar("Rescan complete: $count new file(s).")
                             }
                         }) {
-                            Text("Rescan Folders")
+                            Text("Rescan Folders", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -264,23 +371,23 @@ fun LibraryScreen(
                         FilterChip(
                             selected = statusFilter == null,
                             onClick = { statusFilter = null },
-                            label = { Text("All (${docs.size})") }
+                            label = { Text("All (${docs.size})", maxLines = 1, softWrap = false) }
                         )
                         FilterChip(
                             selected = statusFilter == BookshelfStatus.CURRENTLY_READING,
                             onClick = { statusFilter = BookshelfStatus.CURRENTLY_READING },
-                            label = { Text("Reading") }
+                            label = { Text("Reading", maxLines = 1, softWrap = false) }
                         )
                         FilterChip(
                             selected = statusFilter == BookshelfStatus.COMPLETED,
                             onClick = { statusFilter = BookshelfStatus.COMPLETED },
-                            label = { Text("Completed") }
+                            label = { Text("Completed", maxLines = 1, softWrap = false) }
                         )
                         DocumentType.entries.forEach { t ->
                             FilterChip(
                                 selected = typeFilter == t,
                                 onClick = { typeFilter = if (typeFilter == t) null else t },
-                                label = { Text(t.name) }
+                                label = { Text(t.name, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -292,21 +399,21 @@ fun LibraryScreen(
                         LibrarySort.entries.forEach { s ->
                             AssistChip(
                                 onClick = { sortMode = s },
-                                label = { Text("Sort: ${s.label}${if (sortMode == s) " ✓" else ""}") }
+                                label = { Text("Sort: ${s.label}${if (sortMode == s) " ✓" else ""}", maxLines = 1, softWrap = false) }
                             )
                         }
                         allCollections.forEach { c ->
                             FilterChip(
                                 selected = collectionFilter == c,
                                 onClick = { collectionFilter = if (collectionFilter == c) null else c },
-                                label = { Text("Collection: $c") }
+                                label = { Text("Collection: $c", maxLines = 1, softWrap = false) }
                             )
                         }
                         allTags.forEach { tag ->
                             FilterChip(
                                 selected = tagFilter == tag,
                                 onClick = { tagFilter = if (tagFilter == tag) null else tag },
-                                label = { Text("#$tag") }
+                                label = { Text("#$tag", maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -327,10 +434,28 @@ fun LibraryScreen(
                 }
             } else {
                 items(filteredDocs, key = { it.id }) { doc ->
+                    val isSelected = doc.id in selectedDocIds
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenDocument(doc.id) }
+                            .combinedClickable(
+                                onClick = {
+                                    if (selectedDocIds.isNotEmpty()) {
+                                        selectedDocIds = if (isSelected) selectedDocIds - doc.id else selectedDocIds + doc.id
+                                    } else {
+                                        onOpenDocument(doc.id)
+                                    }
+                                },
+                                onLongClick = {
+                                    selectedDocIds = if (isSelected) selectedDocIds - doc.id else selectedDocIds + doc.id
+                                }
+                            ),
+                        colors = if (isSelected) {
+                            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                        } else {
+                            CardDefaults.cardColors()
+                        },
+                        border = if (isSelected) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary) else null
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -362,8 +487,16 @@ fun LibraryScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
-                            IconButton(onClick = { editingDoc = doc }) {
-                                Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Organize")
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                IconButton(onClick = { editingDoc = doc }) {
+                                    Icon(Icons.AutoMirrored.Filled.Label, contentDescription = "Organize")
+                                }
                             }
                         }
                     }
@@ -402,6 +535,34 @@ fun LibraryScreen(
         )
     }
 
+    if (showRemoveSelectedConfirm && selectedDocIds.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { showRemoveSelectedConfirm = false },
+            title = { Text("Remove ${selectedDocIds.size} book(s)?") },
+            text = {
+                Text("This removes the selected book(s) and their local library entries. Your original source files are untouched.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val toRemove = selectedDocIds.toList()
+                    showRemoveSelectedConfirm = false
+                    selectedDocIds = emptySet()
+                    scope.launch {
+                        toRemove.forEach { container.libraryImporter.removeDocument(it) }
+                        snackbarHostState.showSnackbar("Removed ${toRemove.size} book(s) from library.")
+                    }
+                }) {
+                    Text("Remove", maxLines = 1, softWrap = false)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRemoveSelectedConfirm = false }) {
+                    Text("Cancel", maxLines = 1, softWrap = false)
+                }
+            }
+        )
+    }
+
     editingDoc?.let { doc ->
         var collectionsText by remember(doc.id) { mutableStateOf(doc.collections.joinToString(", ")) }
         var tagsText by remember(doc.id) { mutableStateOf(doc.tags.joinToString(", ")) }
@@ -409,15 +570,26 @@ fun LibraryScreen(
 
         AlertDialog(
             onDismissRequest = { editingDoc = null },
-            title = { Text("Organize \"${doc.title}\"") },
+            title = { Text("Organize \"${doc.title}\"", maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         BookshelfStatus.entries.forEach { st ->
+                            val labelText = when (st) {
+                                BookshelfStatus.UNREAD -> "Unread"
+                                BookshelfStatus.CURRENTLY_READING -> "Reading"
+                                BookshelfStatus.COMPLETED -> "Completed"
+                            }
                             FilterChip(
                                 selected = status == st,
                                 onClick = { status = st },
-                                label = { Text(st.name.lowercase().replace('_', ' ')) }
+                                label = { Text(labelText, maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -425,13 +597,15 @@ fun LibraryScreen(
                         value = collectionsText,
                         onValueChange = { collectionsText = it },
                         label = { Text("Collections (comma separated)") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
                         value = tagsText,
                         onValueChange = { tagsText = it },
                         label = { Text("Tags (comma separated)") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedButton(onClick = {
                         scope.launch {
@@ -442,7 +616,7 @@ fun LibraryScreen(
                     }) {
                         Icon(Icons.Default.Delete, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("Remove from Library")
+                        Text("Remove from Library", maxLines = 1, softWrap = false)
                     }
                 }
             },
@@ -457,11 +631,11 @@ fun LibraryScreen(
                         container.companionManager.syncDocumentPackage(container.db, doc.id)
                     }
                 }) {
-                    Text("Save")
+                    Text("Save", maxLines = 1, softWrap = false)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingDoc = null }) { Text("Cancel") }
+                TextButton(onClick = { editingDoc = null }) { Text("Cancel", maxLines = 1, softWrap = false) }
             }
         )
     }

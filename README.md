@@ -15,13 +15,14 @@
 ## Features
 - **Three Document Formats**:
   - **EPUB** via [Readium Kotlin Toolkit](https://github.com/readium/kotlin-toolkit) (`3.1.2`)
-  - **PDF** (text-based PDFs) via Android `PdfRenderer` + `pdfbox-android` word bounding boxes, custom highlight overlays, zoom, margin cropping, fit modes, and colour filters
-  - **Markdown** via `commonmark-java` (`escapeHtml(true)` + CSP) with styled HTML, highlights, and JS tap/selection bridge
+  - **PDF** (text-based PDFs) via Android `PdfRenderer` + `pdfbox-android` word bounding boxes, continuous vertical page scroll, pinch & double-tap zoom with bounded pan and high-DPI re-rendering, custom highlight overlays, margin cropping, fit modes, and colour filters
+  - **Markdown** via `commonmark-java` (`escapeHtml(true)` + CSP) with offline **KaTeX** (`assets/katex/`) math rendering, highlights, and JS tap/selection bridge
 - **Lithium-Inspired Immersive Reader**:
-  - Default **Dark (AMOLED)** theme, plus **Paper White**, **Sepia**, and **Custom** themes
-  - Paginated & vertical scroll modes, font choices (*Georgia*, *Times New Roman*, *Garamond*, *Sans*, *Arial*, *Monospace*), size, line/paragraph spacing, margins, and alignment
-  - All reader bars stay hidden until you tap the page; selecting text pops up instant actions (multi-colour highlights with tap-same-colour de-highlight, Note, Voice, Quote, Define)
+  - Default **Dark (AMOLED)** theme and **Scroll** reading mode, plus **Paper White**, **Sepia**, and **Custom** themes
+  - Paginated (EPUB) & vertical scroll modes, font choices (*Georgia*, *Times New Roman*, *Garamond*, *Sans*, *Arial*, *Monospace*), size, line/paragraph spacing, margins, and alignment
+  - Compact reader bars stay hidden until you tap the page; selecting text pops up instant actions (multi-colour highlights with tap-same-colour de-highlight, Note, Voice, Quote, Define)
   - In-reader **Table of Contents / Chapters**, **Bookmarks**, and **Highlights** drawer (swipe from left edge or tap TOC icon)
+  - Long-press multi-select in **Library** (Organize, Share via `FileProvider`, Remove) and **Quote Vault** (Quotes, Bookmarks, Backlinks)
 - **Companion `.papyrus` Packages**:
   - One `.papyrus` ZIP container per document in `filesDir/papyrus_data/` (`manifest.json`, `annotations.json`, `quotes.json`, `bookmarks.json`, `backlinks.json`, `voice/*.m4a`) with path-traversal protection
   - Reading positions saved separately in `filesDir/papyrus_positions/` so page turns never rewrite the `.papyrus` archive
@@ -44,7 +45,7 @@
 ```text
 Papyrus/
 ├── app/                   # Android Jetpack Compose application (minSdk 28, compileSdk 36)
-│   └── src/main/assets/   # Pre-populated indexed WordNet SQLite dictionary (papyrus_dict.db)
+│   └── src/main/assets/   # Indexed WordNet SQLite dictionary (papyrus_dict.db) & offline KaTeX
 ├── apps-script/
 │   ├── Code.gs            # Security-hardened Google Apps Script Web App backend
 │   └── README.md          # Deployment & Root User setup instructions
@@ -66,8 +67,8 @@ gradle testDebugUnitTest
 # Build normal APK (Papyrus.apk)
 gradle assembleDebug
 
-# Build minified & resource-shrunk APK (Papyrus-Lite.apk)
-gradle assembleLite -x lintVitalAnalyzeLite -x lintVitalReportLite -x lintVitalLite
+# Build minified APK (Papyrus-Lite.apk, isMinifyEnabled = true)
+gradle assembleMinified -x lintVitalAnalyzeMinified -x lintVitalReportMinified -x lintVitalMinified
 ```
 
 Install onto a connected Android 9+ device:

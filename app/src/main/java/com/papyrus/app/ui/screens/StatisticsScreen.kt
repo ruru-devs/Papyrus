@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.papyrus.app.AppContainer
 import com.papyrus.app.model.BookshelfStatus
@@ -87,12 +89,16 @@ fun StatisticsScreen(container: AppContainer) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatCard("Today", "${stats.todayMinutes} min", Modifier.weight(1f))
                 StatCard("7 Days", "${stats.weekMinutes} min", Modifier.weight(1f))
-                StatCard("Streak", "${stats.streak} d", Modifier.weight(1f))
             }
         }
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatCard("Streak", "${stats.streak} d", Modifier.weight(1f))
                 StatCard("Completed", "${stats.completedBooks}", Modifier.weight(1f))
+            }
+        }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatCard("Speed", "${stats.wpm} wpm", Modifier.weight(1f))
                 StatCard("Pages/Session", "${"%.1f".format(stats.avgPagesPerSession)}", Modifier.weight(1f))
             }
@@ -103,7 +109,7 @@ fun StatisticsScreen(container: AppContainer) {
                     Text("Last 28 Days Calendar", style = MaterialTheme.typography.titleSmall)
                     val weeks = stats.last28Days.chunked(7)
                     weeks.forEach { week ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             week.forEach { (date, mins) ->
                                 val bg = when {
                                     mins >= 45 -> Color(0xFF8C4A19)
@@ -113,12 +119,13 @@ fun StatisticsScreen(container: AppContainer) {
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .weight(1f)
+                                        .height(34.dp)
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(bg),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("${date.dayOfMonth}", style = MaterialTheme.typography.labelSmall)
+                                    Text("${date.dayOfMonth}", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -149,8 +156,8 @@ fun StatisticsScreen(container: AppContainer) {
 private fun StatCard(label: String, value: String, modifier: Modifier = Modifier) {
     Card(modifier = modifier) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall)
-            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
         }
     }
 }

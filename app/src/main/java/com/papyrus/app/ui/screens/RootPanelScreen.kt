@@ -2,6 +2,8 @@ package com.papyrus.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.papyrus.app.AppContainer
 import com.papyrus.app.data.prefs.AuthSession
@@ -46,6 +49,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RootPanelScreen(container: AppContainer) {
     val scope = rememberCoroutineScope()
@@ -122,8 +126,8 @@ fun RootPanelScreen(container: AppContainer) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("All Groups (${groups.size})") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Users (${users.size})") })
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("All Groups (${groups.size})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Users (${users.size})", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) })
         }
 
         if (tab == 0) {
@@ -137,11 +141,14 @@ fun RootPanelScreen(container: AppContainer) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(g.title, fontWeight = FontWeight.Bold)
                             Text("ID: ${g.groupId} · Admin: ${g.admin} · Rev: ${g.revision}", style = MaterialTheme.typography.bodySmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 OutlinedButton(onClick = {
                                     scope.launch { loadGroupInspector(g.groupId) }
-                                }) { Text("Notes & Backups") }
-                                OutlinedButton(onClick = { targetGroupId = g.groupId }) { Text("Edit") }
+                                }) { Text("Notes & Backups", maxLines = 1, softWrap = false) }
+                                OutlinedButton(onClick = { targetGroupId = g.groupId }) { Text("Edit", maxLines = 1, softWrap = false) }
                                 OutlinedButton(onClick = {
                                     pendingConfirm = "Delete group ${g.title}? (Backed up automatically before deletion)" to {
                                         scope.launch {
@@ -153,7 +160,7 @@ fun RootPanelScreen(container: AppContainer) {
                                             refresh()
                                         }
                                     }
-                                }) { Text("Delete") }
+                                }) { Text("Delete", maxLines = 1, softWrap = false) }
                             }
                         }
                     }
@@ -199,7 +206,10 @@ fun RootPanelScreen(container: AppContainer) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("$uname ($role)${if (disabled) " [DISABLED]" else ""}", fontWeight = FontWeight.Bold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 OutlinedButton(onClick = {
                                     val op = if (disabled) "enable" else "disable"
                                     pendingConfirm = "$op user $uname?" to {
@@ -211,7 +221,7 @@ fun RootPanelScreen(container: AppContainer) {
                                             refresh()
                                         }
                                     }
-                                }) { Text(if (disabled) "Enable" else "Disable") }
+                                }) { Text(if (disabled) "Enable" else "Disable", maxLines = 1, softWrap = false) }
                                 OutlinedButton(enabled = targetResetPass.length >= 8, onClick = {
                                     pendingConfirm = "Reset password for $uname?" to {
                                         scope.launch {
@@ -226,7 +236,7 @@ fun RootPanelScreen(container: AppContainer) {
                                             snackbar.showSnackbar("Password reset for $uname")
                                         }
                                     }
-                                }) { Text("Reset Pass") }
+                                }) { Text("Reset Pass", maxLines = 1, softWrap = false) }
                                 OutlinedButton(onClick = {
                                     pendingConfirm = "Permanently delete user $uname, their friendships, and group memberships?" to {
                                         scope.launch {
@@ -237,7 +247,7 @@ fun RootPanelScreen(container: AppContainer) {
                                             refresh()
                                         }
                                     }
-                                }) { Text("Delete") }
+                                }) { Text("Delete", maxLines = 1, softWrap = false) }
                             }
                         }
                     }

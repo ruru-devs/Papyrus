@@ -9,9 +9,11 @@ import com.papyrus.app.model.DocumentType
 import com.papyrus.app.model.GroupInfo
 import com.papyrus.app.model.GroupMemberInfo
 import com.papyrus.app.model.ReaderPreferences
+import com.papyrus.app.model.ReadingMode
 import com.papyrus.app.model.SharedGroupItem
 import com.papyrus.app.model.ThemePreset
 import com.papyrus.app.network.ApiResponse
+import com.papyrus.app.network.SyncManager
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -107,9 +109,51 @@ class PapyrusFullSuiteTest {
     }
 
     @Test
-    fun defaultReaderPreferences_usesDarkTheme() {
+    fun defaultReaderPreferences_usesDarkThemeAndScrollMode() {
         val prefs = ReaderPreferences()
         assertEquals(ThemePreset.AMOLED, prefs.themePreset)
+        assertEquals(ReadingMode.SCROLL, prefs.readingMode)
         assertTrue(AppContainer.DEFAULT_SERVER_URL.startsWith("https://script.google.com/macros/s/"))
+    }
+
+    @Test
+    fun markdownHtml_embedsOfflineKatexAndSkipsCodeTags() {
+        val sample = java.io.File("../latex-test.md").takeIf { it.exists() }?.readText()
+            ?: "# Math\nInline \$e^{i\\pi}+1=0\$\n\n```tex\n\$\$x^2\$\$\n```"
+        val parsed = MarkdownEngine.parse(sample)
+        val html = MarkdownEngine.buildStyledHtml(
+            parsed = parsed,
+            prefs = ReaderPreferences(themePreset = ThemePreset.AMOLED),
+            sharedDots = emptyMap()
+        )
+        assertTrue(html.contains("file:///android_asset/katex/katex.min.css"))
+        assertTrue(html.contains("file:///android_asset/katex/katex.min.js"))
+        assertTrue(html.contains("file:///android_asset/katex/auto-render.min.js"))
+        assertTrue(html.contains("ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']"))
+        assertTrue(html.contains("applyPostMathHighlights"))
+    }
+
+    @Test
+    fun markdownParse_preservesLatexUnderscoresBracketsAndMatrixLineBreaks() {
+        val raw = "Subscripts \$x_1 + x_2 = y_n\$ and \\(a_i\\) and:\n\n\\[\n\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}\n\\]\n\nPrice \$5 and `\$not_math\$`."
+        val parsed = MarkdownEngine.parse(raw)
+        assertTrue(parsed.htmlBody.contains("\$x_1 + x_2 = y_n\$"))
+        assertFalse(parsed.htmlBody.contains("<em>1 + x</em>"))
+        assertTrue(parsed.htmlBody.contains("\\(a_i\\)"))
+        assertTrue(parsed.htmlBody.contains("\\["))
+        assertTrue(parsed.htmlBody.contains("\\\\ c"))
+        assertTrue(parsed.htmlBody.contains("Price \$5"))
+        assertTrue(parsed.htmlBody.contains("<code>\$not_math\$</code>"))
+    }
+
+    @Test
+    fun syncManager_distinguishesTransientFromPermanentErrors() {
+        assertEquals(5, SyncManager.MAX_RETRIES)
+        assertTrue(SyncManager.isTransientError("NETWORK_ERROR"))
+        assertTrue(SyncManager.isTransientError("HTTP_503"))
+        assertTrue(SyncManager.isTransientError("RATE_LIMITED"))
+        assertFalse(SyncManager.isTransientError("FORBIDDEN"))
+        assertFalse(SyncManager.isTransientError("INVALID_ANCHOR"))
+        assertFalse(SyncManager.isTransientError(null))
     }
 }
