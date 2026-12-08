@@ -35,6 +35,12 @@ sourceSets {
 compose.desktop {
     application {
         mainClass = "com.papyrus.desktop.MainKt"
+        buildTypes.release.proguard {
+            version.set("7.6.1")
+            isEnabled.set(true)
+            optimize.set(true)
+            configurationFiles.from(project.file("proguard-rules.pro"))
+        }
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.AppImage)
             packageName = "Papyrus"
@@ -45,4 +51,13 @@ compose.desktop {
             }
         }
     }
+}
+
+// Strip non-Linux native libraries (Windows, macOS, FreeBSD) from sqlite-jdbc
+tasks.withType<Jar>().configureEach {
+    exclude(
+        "org/sqlite/native/Windows/**",
+        "org/sqlite/native/Mac/**",
+        "org/sqlite/native/FreeBSD/**"
+    )
 }
