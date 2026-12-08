@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -36,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.papyrus.app.AppContainer
 import com.papyrus.app.data.prefs.AuthSession
 import com.papyrus.app.model.GroupInfo
+import com.papyrus.app.model.SharedGroupItem
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -63,7 +65,11 @@ fun RootPanelScreen(container: AppContainer) {
     var groups by remember { mutableStateOf<List<GroupInfo>>(emptyList()) }
     var users by remember { mutableStateOf<List<Triple<String, String, Boolean>>>(emptyList()) }
     var pendingConfirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
-    var inspectGroupJson by remember { mutableStateOf<String?>(null) }
+
+    var inspectGroupId by remember { mutableStateOf<String?>(null) }
+    var inspectItems by remember { mutableStateOf<List<SharedGroupItem>>(emptyList()) }
+    var inspectBackups by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) } // (fileId, name)
+
     var targetGroupId by remember { mutableStateOf("") }
     var targetNewAdmin by remember { mutableStateOf("") }
     var targetResetPass by remember { mutableStateOf("") }
@@ -84,6 +90,30 @@ fun RootPanelScreen(container: AppContainer) {
                     obj["role"]?.jsonPrimitive?.content ?: "user",
                     obj["disabled"]?.jsonPrimitive?.booleanOrNull ?: false
                 )
+            }.orEmpty()
+        }
+    }
+
+    suspend fun loadGroupInspector(groupId: String) {
+        inspectGroupId = groupId
+        val res = container.appsScriptClient.rootAction(
+            auth.serverUrl, auth.token, "root_get_group",
+            mapOf("groupId" to JsonPrimitive(groupId))
+        )
+        if (res.ok && res.data != null) {
+            val gObj = res.data["group"]?.jsonObject
+            inspectItems = gObj?.get("items")?.jsonArray?.mapNotNull {
+                runCatching { json.decodeFromJsonElement(SharedGroupItem.serializer(), it) }.getOrNull()
+            }?.filter { !it.deleted }.orEmpty()
+        }
+        val bRes = container.appsScriptClient.rootAction(
+            auth.serverUrl, auth.token, "root_list_backups",
+            mapOf("groupId" to JsonPrimitive(groupId))
+        )
+        if (bRes.ok && bRes.data != null) {
+            inspectBackups = bRes.data["backups"]?.jsonArray?.map { elem ->
+                val o = elem.jsonObject
+                o["fileId"]?.jsonPrimitive?.content.orEmpty() to o["name"]?.jsonPrimitive?.content.orEmpty()
             }.orEmpty()
         }
     }
@@ -109,14 +139,8 @@ fun RootPanelScreen(container: AppContainer) {
                             Text("ID: ${g.groupId} · Admin: ${g.admin} · Rev: ${g.revision}", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedButton(onClick = {
-                                    scope.launch {
-                                        val res = container.appsScriptClient.rootAction(
-                                            auth.serverUrl, auth.token, "root_get_group",
-                                            mapOf("groupId" to JsonPrimitive(g.groupId))
-                                        )
-                                        inspectGroupJson = res.data?.toString() ?: res.message
-                                    }
-                                }) { Text("View JSON") }
+                                    scope.launch { loadGroupInspector(g.groupId) }
+                                }) { Text("Notes & Backups") }
                                 OutlinedButton(onClick = { targetGroupId = g.groupId }) { Text("Edit") }
                                 OutlinedButton(onClick = {
                                     pendingConfirm = "Delete group ${g.title}? (Backed up automatically before deletion)" to {
@@ -202,7 +226,18 @@ fun RootPanelScreen(container: AppContainer) {
                                             snackbar.showSnackbar("Password reset for $uname")
                                         }
                                     }
-                                }) { Text("Reset Password") }
+                                }) { Text("Reset Pass") }
+                                OutlinedButton(onClick = {
+                                    pendingConfirm = "Permanently delete user $uname, their friendships, and group memberships?" to {
+                                        scope.launch {
+                                            container.appsScriptClient.rootAction(
+                                                auth.serverUrl, auth.token, "root_user_action",
+                                                mapOf("targetUsername" to JsonPrimitive(uname), "op" to JsonPrimitive("delete"))
+                                            )
+                                            refresh()
+                                        }
+                                    }
+                                }) { Text("Delete") }
                             }
                         }
                     }
@@ -227,12 +262,58 @@ fun RootPanelScreen(container: AppContainer) {
         )
     }
 
-    inspectGroupJson?.let { raw ->
+    inspectGroupId?.let { gid ->
         AlertDialog(
-            onDismissRequest = { inspectGroupJson = null },
-            title = { Text("Group File Inspector") },
-            text = { Text(raw.take(2000), style = MaterialTheme.typography.bodySmall) },
-            confirmButton = { TextButton(onClick = { inspectGroupJson = null }) { Text("Close") } }
+            onDismissRequest = { inspectGroupId = null },
+            title = { Text("Group Inspector: $gid") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { Text("Shared Items (${inspectItems.size})", fontWeight = FontWeight.Bold) }
+                    items(inspectItems, key = { it.id }) { item ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text("${item.author} (${item.kind})", style = MaterialTheme.typography.labelSmall)
+                                Text(item.text.ifBlank { item.anchor?.quotedText.orEmpty() }.take(120), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = {
+                                    pendingConfirm = "Remove item ${item.id} from $gid? (Backed up first)" to {
+                                        scope.launch {
+                                            container.appsScriptClient.rootAction(
+                                                auth.serverUrl, auth.token, "root_remove_item",
+                                                mapOf("groupId" to JsonPrimitive(gid), "itemId" to JsonPrimitive(item.id))
+                                            )
+                                            loadGroupInspector(gid)
+                                            snackbar.showSnackbar("Removed item")
+                                        }
+                                    }
+                                }) { Text("Remove Item") }
+                            }
+                        }
+                    }
+
+                    item { Text("Backups (${inspectBackups.size})", fontWeight = FontWeight.Bold) }
+                    items(inspectBackups, key = { it.first }) { (fileId, name) ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(modifier = Modifier.padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(name, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = {
+                                    pendingConfirm = "Restore backup $name for $gid?" to {
+                                        scope.launch {
+                                            container.appsScriptClient.rootAction(
+                                                auth.serverUrl, auth.token, "root_restore_backup",
+                                                mapOf("groupId" to JsonPrimitive(gid), "backupFileId" to JsonPrimitive(fileId))
+                                            )
+                                            loadGroupInspector(gid)
+                                            refresh()
+                                            snackbar.showSnackbar("Backup restored")
+                                        }
+                                    }
+                                }) { Text("Restore") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { inspectGroupId = null }) { Text("Close") } }
         )
     }
 }

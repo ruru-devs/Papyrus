@@ -48,6 +48,7 @@ object MarkdownEngine {
 
     private val renderer: HtmlRenderer = HtmlRenderer.builder()
         .extensions(extensions)
+        .escapeHtml(true)
         .build()
 
     fun parse(markdown: String): ParsedMarkdown {
@@ -178,7 +179,7 @@ object MarkdownEngine {
                 }
                 body = body.replaceFirst(
                     Regex(escaped),
-                    "<mark data-ann-id=\"${ann.id}\" style=\"background:$colorCss;color:inherit;border-radius:3px;padding:0 2px;\">$0</mark>"
+                    "<mark data-ann-id=\"${ann.id}\" style=\"background:$colorCss;color:inherit;border-radius:3px;padding:0 2px;\">${Regex.escapeReplacement("$")}0</mark>"
                 )
             }
         }
@@ -192,7 +193,7 @@ object MarkdownEngine {
                 val escaped = Regex.escape(escapeHtml(q))
                 val marker = "<span class=\"papyrus-dot-wrap\" onclick=\"PapyrusBridge.onDotTap('${escapeJs(q)}')\">" +
                     "<sup class=\"papyrus-dots\">$dots</sup></span>"
-                body = body.replaceFirst(Regex(escaped), "$marker$0")
+                body = body.replaceFirst(Regex(escaped), Regex.escapeReplacement(marker) + "$0")
             }
         }
 
@@ -200,6 +201,7 @@ object MarkdownEngine {
             <!doctype html>
             <html>
             <head>
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
             <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no"/>
             <style>
               html, body {

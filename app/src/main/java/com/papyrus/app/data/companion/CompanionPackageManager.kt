@@ -65,13 +65,37 @@ class CompanionPackageManager(private val context: Context) {
     val voiceCacheDir: File
         get() = File(context.filesDir, "papyrus_voice_cache").apply { mkdirs() }
 
-    fun packageFileFor(docId: String): File = File(packagesDir, "$docId.papyrus")
+    private fun requireSafeToken(raw: String): String {
+        val cleaned = raw.trim()
+        require(cleaned.isNotEmpty() && !cleaned.contains("..") && !cleaned.contains('/') && !cleaned.contains('\\')) {
+            "Invalid path token: $raw"
+        }
+        return cleaned
+    }
 
-    fun positionFileFor(docId: String): File = File(positionsDir, "$docId.json")
+    private fun safeChildFile(parent: File, childName: String): File {
+        val safe = requireSafeToken(childName)
+        val out = File(parent, safe)
+        val parentCanonical = parent.canonicalPath + File.separator
+        require(out.canonicalPath.startsWith(parentCanonical)) {
+            "Path traversal rejected: $childName"
+        }
+        return out
+    }
+
+    fun packageFileFor(docId: String): File = safeChildFile(packagesDir, "${requireSafeToken(docId)}.papyrus")
+
+    fun positionFileFor(docId: String): File = safeChildFile(positionsDir, "${requireSafeToken(docId)}.json")
 
     fun localVoiceFileFor(docId: String, fileName: String): File {
-        val dir = File(voiceCacheDir, docId).apply { mkdirs() }
-        return File(dir, fileName)
+        val dir = safeChildFile(voiceCacheDir, requireSafeToken(docId)).apply { mkdirs() }
+        return safeChildFile(dir, fileName)
+    }
+
+    fun deleteDocumentArtifacts(docId: String) {
+        runCatching { packageFileFor(docId).delete() }
+        runCatching { positionFileFor(docId).delete() }
+        runCatching { safeChildFile(voiceCacheDir, requireSafeToken(docId)).deleteRecursively() }
     }
 
     suspend fun savePosition(position: ReadingPosition) = withContext(Dispatchers.IO) {
@@ -157,7 +181,8 @@ class CompanionPackageManager(private val context: Context) {
                         }
                         entry.name.startsWith("voice/") -> {
                             val fileName = entry.name.removePrefix("voice/")
-                            if (fileName.isNotBlank()) voiceEntries.add(fileName to bytes)
+                            requireSafeToken(fileName)
+                            voiceEntries.add(fileName to bytes)
                         }
                     }
                 }
@@ -249,11 +274,13 @@ class CompanionPackageManager(private val context: Context) {
             while (entry != null) {
                 if (entry.name.startsWith("packages/") && entry.name.endsWith(".papyrus")) {
                     isArchive = true
-                    val outFile = File(packagesDir, File(entry.name).name)
+                    val rel = entry.name.removePrefix("packages/")
+                    val outFile = safeChildFile(packagesDir, rel)
                     outFile.writeBytes(readEntryBytes(zis))
                 } else if (entry.name.startsWith("positions/") && entry.name.endsWith(".json")) {
                     isArchive = true
-                    val outFile = File(positionsDir, File(entry.name).name)
+                    val rel = entry.name.removePrefix("positions/")
+                    val outFile = safeChildFile(positionsDir, rel)
                     outFile.writeBytes(readEntryBytes(zis))
                 }
                 zis.closeEntry()

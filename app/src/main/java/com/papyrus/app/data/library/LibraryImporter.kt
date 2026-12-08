@@ -54,6 +54,31 @@ class LibraryImporter(
     fun localCachedFileFor(docId: String, type: DocumentType): File =
         File(localDocsDir, "$docId.${type.name.lowercase()}")
 
+    suspend fun ensureCachedFile(doc: DocumentMetadata): File = withContext(Dispatchers.IO) {
+        val cached = localCachedFileFor(doc.id, doc.type)
+        if (!cached.exists() && doc.uriOrPath.isNotBlank()) {
+            runCatching {
+                val uri = Uri.parse(doc.uriOrPath)
+                context.contentResolver.openInputStream(uri)?.use { inp ->
+                    cached.writeBytes(inp.readBytes())
+                }
+            }
+        }
+        cached
+    }
+
+    suspend fun removeDocument(docId: String) = withContext(Dispatchers.IO) {
+        val existing = db.documentDao().getById(docId)
+        db.documentDao().deleteById(docId)
+        db.documentSearchDao().deleteForDoc(docId)
+        db.annotationDao().deleteForDoc(docId)
+        if (existing != null) {
+            runCatching { localCachedFileFor(docId, DocumentType.valueOf(existing.type)).delete() }
+            existing.coverPath?.let { runCatching { File(it).delete() } }
+        }
+        companionManager.deleteDocumentArtifacts(docId)
+    }
+
     suspend fun importUri(uri: Uri): ImportOutcome = withContext(Dispatchers.IO) {
         val name = resolveDisplayName(uri) ?: uri.lastPathSegment ?: "document"
         val ext = name.substringAfterLast('.', "").lowercase()
@@ -71,6 +96,10 @@ class LibraryImporter(
         // Check duplicate or moved document by content hash
         val existingByHash = db.documentDao().getByHash(hash)
         if (existingByHash != null) {
+            val cachedFile = localCachedFileFor(existingByHash.id, type)
+            if (!cachedFile.exists()) {
+                cachedFile.writeBytes(bytes)
+            }
             val uriStr = uri.toString()
             if (existingByHash.uriOrPath == uriStr) {
                 return@withContext ImportOutcome.DuplicateDetected(existingByHash.toModel(json))

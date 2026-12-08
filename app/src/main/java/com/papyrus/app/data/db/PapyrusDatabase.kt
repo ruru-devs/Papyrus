@@ -12,6 +12,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "documents")
@@ -150,6 +152,7 @@ data class GroupEntity(
     val joiningMode: String,
     val joinCode: String,
     val revision: Long,
+    val lastSyncedRevision: Long = 0L,
     val membersJson: String,
     val updatedAt: Long
 )
@@ -422,7 +425,7 @@ interface ChatDao {
         PendingSyncMutationEntity::class,
         ChatMessageEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class PapyrusDatabase : RoomDatabase() {
@@ -439,9 +442,15 @@ abstract class PapyrusDatabase : RoomDatabase() {
     abstract fun chatDao(): ChatDao
 
     companion object {
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE groups ADD COLUMN lastSyncedRevision INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): PapyrusDatabase =
             Room.databaseBuilder(context, PapyrusDatabase::class.java, "papyrus.db")
-                .fallbackToDestructiveMigration(true)
+                .addMigrations(MIGRATION_1_2)
                 .build()
     }
 }

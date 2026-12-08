@@ -1,27 +1,31 @@
 /**
  * Papyrus Minimal Google Apps Script Backend
  *
- * Stores users, tokens, friendships, group index, and root audit logs in a private Google Sheet.
- * Stores one JSON file per reading group (+ backups) and private .m4a voice notes in Google Drive.
- * Holds OTP hashes, rate limits, presence, and ephemeral 1:1 chat messages in CacheService only.
+ * Security-hardened serverless backend:
+ * - Private Google Sheet: Users, Tokens, Friendships, GroupsIndex, VoiceFiles, DeletedUsernames, RootAuditLog
+ * - Private Google Drive folder: Group JSON files + backups + private .m4a voice notes
+ * - CacheService: Ephemeral OTP hashes (10 min), rate limits, presence, and 1:1 chat relay (~60s)
  */
 
 const PROP_SHEET_ID = 'PAPYRUS_SHEET_ID';
 const PROP_FOLDER_ID = 'PAPYRUS_FOLDER_ID';
+const PROP_PEPPER = 'PAPYRUS_PEPPER';
 
 const SHEET_USERS = 'Users';
 const SHEET_TOKENS = 'Tokens';
 const SHEET_FRIENDS = 'Friendships';
 const SHEET_GROUPS = 'GroupsIndex';
+const SHEET_VOICE = 'VoiceFiles';
+const SHEET_DELETED = 'DeletedUsernames';
 const SHEET_AUDIT = 'RootAuditLog';
 
-const OTP_TTL_SEC = 600;        // 10 minutes
+const OTP_TTL_SEC = 600;
 const OTP_MAX_ATTEMPTS = 5;
 const OTP_RESEND_SEC = 60;
-const DAILY_EMAIL_LIMIT = 95;   // Consumer accounts allow 100/day; leave safety buffer
+const DAILY_EMAIL_LIMIT = 95;
 
-const TOKEN_TTL_USER_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
-const TOKEN_TTL_ROOT_MS = 12 * 60 * 60 * 1000;      // 12 hours (shorter for Root)
+const TOKEN_TTL_USER_MS = 30 * 24 * 60 * 60 * 1000;
+const TOKEN_TTL_ROOT_MS = 12 * 60 * 60 * 1000;
 
 const CHAT_TTL_SEC = 60;
 const PRESENCE_OFFLINE_MS = 30 * 1000;
@@ -50,10 +54,9 @@ function doPost(e) {
       return jsonOut({ ok: false, errorCode: 'MISSING_ACTION', message: 'Action is required.' });
     }
 
-    // Public endpoints
     switch (action) {
       case 'ping':
-        return jsonOut({ ok: true, data: { service: 'papyrus-gas', version: 1, serverTime: Date.now() } });
+        return jsonOut({ ok: true, data: { service: 'papyrus-gas', version: 2, serverTime: Date.now() } });
       case 'request_signup_otp':
         return handleRequestOtp(req, 'signup');
       case 'verify_signup':
@@ -66,7 +69,6 @@ function doPost(e) {
         return handleLogin(req);
     }
 
-    // Authenticated endpoints (token MUST be in POST JSON body)
     const auth = authenticate(req.token);
     if (!auth.ok) return jsonOut(auth);
     const user = auth.user;
@@ -79,7 +81,6 @@ function doPost(e) {
       case 'update_profile':
         return handleUpdateProfile(user, req);
 
-      // Friends
       case 'friends_list':
         return handleFriendsList(user);
       case 'friend_request':
@@ -89,7 +90,6 @@ function doPost(e) {
       case 'friend_remove':
         return handleFriendRemove(user, req);
 
-      // Groups & Sync
       case 'groups_list':
         return handleGroupsList(user);
       case 'group_create':
@@ -111,7 +111,6 @@ function doPost(e) {
       case 'group_sync':
         return handleGroupSync(user, req);
 
-      // Ephemeral 1:1 Chat (CacheService only)
       case 'chat_poll':
         return handleChatPoll(user);
       case 'chat_send':
@@ -119,7 +118,6 @@ function doPost(e) {
       case 'chat_ack':
         return handleChatAck(user, req);
 
-      // Phase 6 Voice notes
       case 'voice_upload':
         return handleVoiceUpload(user, req);
       case 'voice_download':
@@ -127,7 +125,6 @@ function doPost(e) {
       case 'voice_delete':
         return handleVoiceDelete(user, req);
 
-      // Root User endpoints (strict server-side role verification)
       case 'root_list_groups':
       case 'root_list_users':
       case 'root_get_group':
@@ -147,11 +144,11 @@ function doPost(e) {
   }
 }
 
-/**
- * One-time setup helper: run from Apps Script editor after setting Script Properties or let it create Sheet & Folder.
- */
 function setupPapyrusBackend() {
   const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty(PROP_PEPPER)) {
+    props.setProperty(PROP_PEPPER, Utilities.getUuid() + ':' + Utilities.getUuid());
+  }
   let folderId = props.getProperty(PROP_FOLDER_ID);
   if (!folderId) {
     const folder = DriveApp.createFolder('Papyrus_Data');
@@ -172,7 +169,9 @@ function setupPapyrusBackend() {
   ensureSheet(ss, SHEET_USERS, ['username', 'email', 'passwordSalt', 'passwordHash', 'avatarBase64', 'role', 'disabled', 'createdAt', 'updatedAt']);
   ensureSheet(ss, SHEET_TOKENS, ['tokenHash', 'username', 'expiresAt', 'createdAt']);
   ensureSheet(ss, SHEET_FRIENDS, ['pairKey', 'userA', 'userB', 'status', 'requestedBy', 'updatedAt']);
-  ensureSheet(ss, SHEET_GROUPS, ['groupId', 'driveFileId', 'docHash', 'title', 'createdAt', 'updatedAt']);
+  ensureSheet(ss, SHEET_GROUPS, ['groupId', 'driveFileId', 'docHash', 'title', 'createdAt', 'updatedAt', 'membersCsv', 'pendingCsv']);
+  ensureSheet(ss, SHEET_VOICE, ['driveFileId', 'groupId', 'noteId', 'author', 'sizeBytes', 'createdAt']);
+  ensureSheet(ss, SHEET_DELETED, ['usernameLower', 'deletedAt']);
   ensureSheet(ss, SHEET_AUDIT, ['timestamp', 'actor', 'action', 'target', 'details']);
 
   Logger.log('Papyrus backend initialized. Sheet ID: ' + sheetId + ', Folder ID: ' + folderId);
@@ -185,12 +184,19 @@ function ensureSheet(ss, name, headers) {
     sheet.appendRow(headers);
   } else if (sheet.getLastRow() === 0) {
     sheet.appendRow(headers);
+  } else {
+    const existingHeaders = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+    if (headers.length > existingHeaders.length) {
+      for (let i = existingHeaders.length; i < headers.length; i++) {
+        sheet.getRange(1, i + 1).setValue(headers[i]);
+      }
+    }
   }
   return sheet;
 }
 
 // ==========================================
-// Helpers & Crypto
+// Helpers, Sanitization & Crypto
 // ==========================================
 
 function jsonOut(obj) {
@@ -206,8 +212,28 @@ function getDb() {
   }
   return {
     ss: SpreadsheetApp.openById(sheetId),
-    folder: DriveApp.getFolderById(folderId)
+    folder: DriveApp.getFolderById(folderId),
+    props: props
   };
+}
+
+/**
+ * Prevents spreadsheet formula injection (=, +, -, @, tab, CR) when writing text to Sheets.
+ */
+function sanitizeCell(val) {
+  const s = String(val === null || val === undefined ? '' : val);
+  if (s.length > 0 && /^[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function isValidBase64(str) {
+  return str === '' || /^[A-Za-z0-9+/=]{1,60000}$/.test(str);
+}
+
+function isValidDocHash(str) {
+  return /^[a-fA-F0-9]{64}$/.test(str) || /^[a-zA-Z0-9_-]{8,128}$/.test(str);
 }
 
 function sha256Hex(input) {
@@ -215,13 +241,38 @@ function sha256Hex(input) {
   return bytes.map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
 }
 
-function slowHashPassword(password, salt) {
-  // 1500 iterated SHA-256 rounds (stays fast under GAS limits while preventing fast brute force)
+function getPepper() {
+  const props = PropertiesService.getScriptProperties();
+  let p = props.getProperty(PROP_PEPPER);
+  if (!p) {
+    p = Utilities.getUuid() + ':' + Utilities.getUuid();
+    props.setProperty(PROP_PEPPER, p);
+  }
+  return p;
+}
+
+function slowHashPasswordV2(password, salt) {
+  const key = salt + ':' + getPepper();
+  let acc = Utilities.computeHmacSha256Signature(password, key);
+  for (let i = 0; i < 4000; i++) {
+    acc = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, acc);
+  }
+  return 'v2:' + acc.map(b => ('0' + (b & 0xff).toString(16)).slice(-2)).join('');
+}
+
+function legacySlowHashPasswordV1(password, salt) {
   let acc = salt + ':' + password;
   for (let i = 0; i < 1500; i++) {
     acc = sha256Hex(acc + ':' + salt);
   }
   return acc;
+}
+
+function verifyPasswordHash(password, salt, storedHash) {
+  if (String(storedHash).startsWith('v2:')) {
+    return slowHashPasswordV2(password, salt) === storedHash;
+  }
+  return legacySlowHashPasswordV1(password, salt) === storedHash;
 }
 
 function randomTokenHex() {
@@ -235,6 +286,7 @@ function generateSixDigitOtp() {
 }
 
 function readTable(sheet) {
+  if (!sheet) return [];
   const values = sheet.getDataRange().getValues();
   if (values.length < 2) return [];
   const headers = values[0];
@@ -274,6 +326,16 @@ function checkRateLimit(key, maxCount, windowSec) {
   return true;
 }
 
+function dayStamp() {
+  return Utilities.formatDate(new Date(), 'UTC', 'yyyyMMdd');
+}
+
+function isUsernameDeleted(ss, username) {
+  const sheet = ensureSheet(ss, SHEET_DELETED, ['usernameLower', 'deletedAt']);
+  const lower = username.toLowerCase();
+  return readTable(sheet).some(r => String(r.usernameLower).toLowerCase() === lower);
+}
+
 // ==========================================
 // OTP & Accounts
 // ==========================================
@@ -290,16 +352,19 @@ function handleRequestOtp(req, purpose) {
     return jsonOut({ ok: false, errorCode: 'OTP_COOLDOWN', message: 'Please wait 60 seconds before requesting another code.' });
   }
 
-  const perEmailDayKey = 'otp_em_day_' + dayStamp() + '_' + sha256Hex(email);
-  const perEmailCount = parseInt(cache.get(perEmailDayKey) || '0', 10);
-  if (perEmailCount >= 6) {
-    return jsonOut({ ok: false, errorCode: 'EMAIL_RATE_LIMIT', message: 'Too many OTP requests for this email today.' });
-  }
-
-  const globalDayKey = 'otp_global_' + dayStamp();
-  const globalCount = parseInt(cache.get(globalDayKey) || '0', 10);
+  // Use ScriptProperties for 24-hour daily quota (CacheService max TTL is 6 hours)
+  const props = PropertiesService.getScriptProperties();
+  const today = dayStamp();
+  const globalDayKey = 'otp_global_' + today;
+  const globalCount = parseInt(props.getProperty(globalDayKey) || '0', 10);
   if (globalCount >= DAILY_EMAIL_LIMIT) {
     return jsonOut({ ok: false, errorCode: 'DAILY_EMAIL_QUOTA', message: 'Daily verification email limit reached. Please try again tomorrow.' });
+  }
+
+  const perEmailDayKey = 'otp_em_' + today + '_' + sha256Hex(email).slice(0, 12);
+  const perEmailCount = parseInt(props.getProperty(perEmailDayKey) || '0', 10);
+  if (perEmailCount >= 6) {
+    return jsonOut({ ok: false, errorCode: 'EMAIL_RATE_LIMIT', message: 'Too many OTP requests for this email today.' });
   }
 
   const db = getDb();
@@ -314,8 +379,8 @@ function handleRequestOtp(req, purpose) {
     if (existingByEmail) {
       return jsonOut({ ok: false, errorCode: 'EMAIL_EXISTS', message: 'An account with this email already exists.' });
     }
-    if (users.find(u => String(u.username).toLowerCase() === username.toLowerCase())) {
-      return jsonOut({ ok: false, errorCode: 'USERNAME_TAKEN', message: 'That username is already taken.' });
+    if (users.find(u => String(u.username).toLowerCase() === username.toLowerCase()) || isUsernameDeleted(db.ss, username)) {
+      return jsonOut({ ok: false, errorCode: 'USERNAME_TAKEN', message: 'That username is unavailable.' });
     }
   } else {
     if (!existingByEmail) {
@@ -339,18 +404,15 @@ function handleRequestOtp(req, purpose) {
   const otpKey = 'otp_' + purpose + '_' + sha256Hex(email);
   cache.put(otpKey, JSON.stringify(otpRecord), OTP_TTL_SEC);
   cache.put(cooldownKey, '1', OTP_RESEND_SEC);
-  cache.put(perEmailDayKey, String(perEmailCount + 1), 86400);
-  cache.put(globalDayKey, String(globalCount + 1), 86400);
+
+  props.setProperty(globalDayKey, String(globalCount + 1));
+  props.setProperty(perEmailDayKey, String(perEmailCount + 1));
 
   const subject = purpose === 'signup' ? 'Papyrus Verification Code' : 'Papyrus Password Reset Code';
   const body = 'Your Papyrus 6-digit verification code is: ' + code + '\n\nIt expires in 10 minutes and can be used once.';
   MailApp.sendEmail(email, subject, body);
 
   return jsonOut({ ok: true, data: { expiresInSec: OTP_TTL_SEC, cooldownSec: OTP_RESEND_SEC } });
-}
-
-function dayStamp() {
-  return Utilities.formatDate(new Date(), 'UTC', 'yyyyMMdd');
 }
 
 function verifyOtpCode(email, purpose, code) {
@@ -400,16 +462,16 @@ function handleVerifySignup(req) {
     if (users.find(u => normalizeEmail(u.email) === email)) {
       return jsonOut({ ok: false, errorCode: 'EMAIL_EXISTS', message: 'Email already registered.' });
     }
-    if (users.find(u => String(u.username).toLowerCase() === username.toLowerCase())) {
-      return jsonOut({ ok: false, errorCode: 'USERNAME_TAKEN', message: 'Username already taken.' });
+    if (users.find(u => String(u.username).toLowerCase() === username.toLowerCase()) || isUsernameDeleted(db.ss, username)) {
+      return jsonOut({ ok: false, errorCode: 'USERNAME_TAKEN', message: 'Username unavailable.' });
     }
 
     const salt = Utilities.getUuid();
-    const hash = slowHashPassword(password, salt);
+    const hash = slowHashPasswordV2(password, salt);
     const now = Date.now();
-    sheet.appendRow([username, email, salt, hash, '', 'user', false, now, now]);
+    sheet.appendRow([sanitizeCell(username), sanitizeCell(email), salt, hash, '', 'user', false, now, now]);
 
-    const token = issueToken(db.ss, username, false);
+    const token = issueTokenLocked(db.ss, username, false);
     return jsonOut({
       ok: true,
       data: {
@@ -446,11 +508,11 @@ function handleVerifyResetPassword(req) {
     }
 
     const salt = Utilities.getUuid();
-    const hash = slowHashPassword(newPassword, salt);
+    const hash = slowHashPasswordV2(newPassword, salt);
     sheet.getRange(user._row, 3, 1, 2).setValues([[salt, hash]]);
     sheet.getRange(user._row, 9).setValue(Date.now());
 
-    revokeUserTokens(db.ss, user.username);
+    revokeUserTokensLocked(db.ss, user.username);
     return jsonOut({ ok: true, data: { reset: true } });
   } finally {
     lock.releaseLock();
@@ -460,50 +522,65 @@ function handleVerifyResetPassword(req) {
 function handleLogin(req) {
   const identifier = String(req.username || '').trim();
   const password = String(req.password || '');
+  const clientHint = String(req.clientHint || 'app').slice(0, 40);
   if (!identifier || !password) {
     return jsonOut({ ok: false, errorCode: 'MISSING_CREDENTIALS', message: 'Username and password required.' });
   }
-  if (!checkRateLimit('login_' + sha256Hex(identifier.toLowerCase()), 10, 300)) {
-    return jsonOut({ ok: false, errorCode: 'RATE_LIMITED', message: 'Too many login attempts. Wait a few minutes.' });
+  // Scope short rate limit by (username, clientHint) so one attacker cannot lock out a user globally
+  if (!checkRateLimit('login_' + sha256Hex(identifier.toLowerCase() + ':' + clientHint), 8, 60)) {
+    return jsonOut({ ok: false, errorCode: 'RATE_LIMITED', message: 'Too many login attempts. Wait 60 seconds.' });
   }
 
-  const db = getDb();
-  const users = readTable(db.ss.getSheetByName(SHEET_USERS));
-  const user = users.find(u => String(u.username).toLowerCase() === identifier.toLowerCase());
-  if (!user) {
-    return jsonOut({ ok: false, errorCode: 'INVALID_CREDENTIALS', message: 'Invalid username or password.' });
-  }
-  if (user.disabled === true || user.disabled === 'true') {
-    return jsonOut({ ok: false, errorCode: 'ACCOUNT_DISABLED', message: 'Account is disabled.' });
-  }
-
-  const hash = slowHashPassword(password, String(user.passwordSalt));
-  if (hash !== String(user.passwordHash)) {
-    return jsonOut({ ok: false, errorCode: 'INVALID_CREDENTIALS', message: 'Invalid username or password.' });
-  }
-
-  const isRoot = String(user.role).toLowerCase() === 'root';
-  const token = issueToken(db.ss, user.username, isRoot);
-  return jsonOut({
-    ok: true,
-    data: {
-      token: token.rawToken,
-      expiresAt: token.expiresAt,
-      user: sanitizeUserSelf(user)
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const db = getDb();
+    const sheet = db.ss.getSheetByName(SHEET_USERS);
+    const users = readTable(sheet);
+    const user = users.find(u => String(u.username).toLowerCase() === identifier.toLowerCase());
+    if (!user) {
+      return jsonOut({ ok: false, errorCode: 'INVALID_CREDENTIALS', message: 'Invalid username or password.' });
     }
-  });
+    if (user.disabled === true || user.disabled === 'true') {
+      return jsonOut({ ok: false, errorCode: 'ACCOUNT_DISABLED', message: 'Account is disabled.' });
+    }
+
+    if (!verifyPasswordHash(password, String(user.passwordSalt), String(user.passwordHash))) {
+      return jsonOut({ ok: false, errorCode: 'INVALID_CREDENTIALS', message: 'Invalid username or password.' });
+    }
+
+    // Transparently upgrade legacy v1 hashes to v2
+    if (!String(user.passwordHash).startsWith('v2:')) {
+      const newSalt = Utilities.getUuid();
+      const newHash = slowHashPasswordV2(password, newSalt);
+      sheet.getRange(user._row, 3, 1, 2).setValues([[newSalt, newHash]]);
+    }
+
+    const isRoot = String(user.role).toLowerCase() === 'root';
+    const token = issueTokenLocked(db.ss, user.username, isRoot);
+    return jsonOut({
+      ok: true,
+      data: {
+        token: token.rawToken,
+        expiresAt: token.expiresAt,
+        user: sanitizeUserSelf(user)
+      }
+    });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
-function issueToken(ss, username, isRoot) {
+function issueTokenLocked(ss, username, isRoot) {
   const rawToken = randomTokenHex();
   const tokenHash = sha256Hex(rawToken);
   const now = Date.now();
   const expiresAt = now + (isRoot ? TOKEN_TTL_ROOT_MS : TOKEN_TTL_USER_MS);
-  ss.getSheetByName(SHEET_TOKENS).appendRow([tokenHash, username, expiresAt, now]);
+  ss.getSheetByName(SHEET_TOKENS).appendRow([tokenHash, sanitizeCell(username), expiresAt, now]);
   return { rawToken, expiresAt };
 }
 
-function revokeUserTokens(ss, username) {
+function revokeUserTokensLocked(ss, username) {
   const sheet = ss.getSheetByName(SHEET_TOKENS);
   const rows = readTable(sheet);
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -525,7 +602,14 @@ function authenticate(rawToken) {
     return { ok: false, errorCode: 'UNAUTHORIZED', message: 'Invalid session token.' };
   }
   if (Number(tok.expiresAt) < Date.now()) {
-    db.ss.getSheetByName(SHEET_TOKENS).deleteRow(tok._row);
+    const lock = LockService.getScriptLock();
+    lock.waitLock(5000);
+    try {
+      const fresh = readTable(db.ss.getSheetByName(SHEET_TOKENS)).find(t => t.tokenHash === tokenHash);
+      if (fresh) db.ss.getSheetByName(SHEET_TOKENS).deleteRow(fresh._row);
+    } finally {
+      lock.releaseLock();
+    }
     return { ok: false, errorCode: 'TOKEN_EXPIRED', message: 'Session expired. Please sign in again.' };
   }
   const users = readTable(db.ss.getSheetByName(SHEET_USERS));
@@ -537,13 +621,18 @@ function authenticate(rawToken) {
 }
 
 function handleLogout(rawToken) {
-  const db = getDb();
-  const sheet = db.ss.getSheetByName(SHEET_TOKENS);
-  const tokenHash = sha256Hex(rawToken);
-  const tokens = readTable(sheet);
-  const tok = tokens.find(t => t.tokenHash === tokenHash);
-  if (tok) sheet.deleteRow(tok._row);
-  return jsonOut({ ok: true, data: { loggedOut: true } });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const db = getDb();
+    const sheet = db.ss.getSheetByName(SHEET_TOKENS);
+    const tokenHash = sha256Hex(rawToken);
+    const tok = readTable(sheet).find(t => t.tokenHash === tokenHash);
+    if (tok) sheet.deleteRow(tok._row);
+    return jsonOut({ ok: true, data: { loggedOut: true } });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function sanitizeUserSelf(u) {
@@ -555,19 +644,25 @@ function sanitizeUserSelf(u) {
 }
 
 function handleUpdateProfile(user, req) {
-  const avatar = String(req.avatarBase64 || '');
-  if (avatar.length > 60000) {
-    return jsonOut({ ok: false, errorCode: 'AVATAR_TOO_LARGE', message: 'Profile picture is too large.' });
+  const avatar = String(req.avatarBase64 || '').trim();
+  if (!isValidBase64(avatar)) {
+    return jsonOut({ ok: false, errorCode: 'INVALID_AVATAR', message: 'Avatar must be valid base64 under 60 KB.' });
   }
-  const db = getDb();
-  const sheet = db.ss.getSheetByName(SHEET_USERS);
-  sheet.getRange(user._row, 5).setValue(avatar);
-  sheet.getRange(user._row, 9).setValue(Date.now());
-  return jsonOut({ ok: true, data: { username: user.username, avatarBase64: avatar } });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const db = getDb();
+    const sheet = db.ss.getSheetByName(SHEET_USERS);
+    sheet.getRange(user._row, 5).setValue(sanitizeCell(avatar));
+    sheet.getRange(user._row, 9).setValue(Date.now());
+    return jsonOut({ ok: true, data: { username: user.username, avatarBase64: avatar } });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 // ==========================================
-// Friends
+// Friends (Locked)
 // ==========================================
 
 function pairKey(a, b) {
@@ -607,65 +702,79 @@ function handleFriendRequest(user, req) {
   if (!targetName || targetName === user.username) {
     return jsonOut({ ok: false, errorCode: 'INVALID_TARGET', message: 'Cannot add yourself.' });
   }
-  const db = getDb();
-  const users = readTable(db.ss.getSheetByName(SHEET_USERS));
-  const target = users.find(u => String(u.username).toLowerCase() === targetName.toLowerCase());
-  if (!target || target.disabled === true || target.disabled === 'true') {
-    return jsonOut({ ok: false, errorCode: 'USER_NOT_FOUND', message: 'User not found.' });
-  }
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const db = getDb();
+    const users = readTable(db.ss.getSheetByName(SHEET_USERS));
+    const target = users.find(u => String(u.username).toLowerCase() === targetName.toLowerCase());
+    if (!target || target.disabled === true || target.disabled === 'true') {
+      return jsonOut({ ok: false, errorCode: 'USER_NOT_FOUND', message: 'User not found.' });
+    }
 
-  const key = pairKey(user.username, target.username);
-  const sheet = db.ss.getSheetByName(SHEET_FRIENDS);
-  const rows = readTable(sheet);
-  const existing = rows.find(r => r.pairKey === key);
-  if (existing) {
-    if (existing.status === 'accepted') {
-      return jsonOut({ ok: false, errorCode: 'ALREADY_FRIENDS', message: 'Already friends.' });
+    const key = pairKey(user.username, target.username);
+    const sheet = db.ss.getSheetByName(SHEET_FRIENDS);
+    const existing = readTable(sheet).find(r => r.pairKey === key);
+    if (existing) {
+      if (existing.status === 'accepted') {
+        return jsonOut({ ok: false, errorCode: 'ALREADY_FRIENDS', message: 'Already friends.' });
+      }
+      if (existing.requestedBy !== user.username) {
+        sheet.getRange(existing._row, 4).setValue('accepted');
+        sheet.getRange(existing._row, 6).setValue(Date.now());
+        return jsonOut({ ok: true, data: { status: 'accepted', username: target.username } });
+      }
+      return jsonOut({ ok: true, data: { status: 'pending', username: target.username } });
     }
-    if (existing.requestedBy !== user.username) {
-      // Mutual request accepts immediately
-      sheet.getRange(existing._row, 4).setValue('accepted');
-      sheet.getRange(existing._row, 6).setValue(Date.now());
-      return jsonOut({ ok: true, data: { status: 'accepted', username: target.username } });
-    }
+
+    const sorted = [user.username, target.username].sort();
+    sheet.appendRow([sanitizeCell(key), sanitizeCell(sorted[0]), sanitizeCell(sorted[1]), 'pending', sanitizeCell(user.username), Date.now()]);
     return jsonOut({ ok: true, data: { status: 'pending', username: target.username } });
+  } finally {
+    lock.releaseLock();
   }
-
-  const sorted = [user.username, target.username].sort();
-  sheet.appendRow([key, sorted[0], sorted[1], 'pending', user.username, Date.now()]);
-  return jsonOut({ ok: true, data: { status: 'pending', username: target.username } });
 }
 
 function handleFriendRespond(user, req) {
   const other = normalizeUsername(req.username);
   const accept = Boolean(req.accept);
-  const db = getDb();
-  const sheet = db.ss.getSheetByName(SHEET_FRIENDS);
-  const key = pairKey(user.username, other);
-  const rows = readTable(sheet);
-  const existing = rows.find(r => r.pairKey === key && r.status === 'pending' && r.requestedBy !== user.username);
-  if (!existing) {
-    return jsonOut({ ok: false, errorCode: 'REQUEST_NOT_FOUND', message: 'Friend request not found.' });
-  }
-  if (accept) {
-    sheet.getRange(existing._row, 4).setValue('accepted');
-    sheet.getRange(existing._row, 6).setValue(Date.now());
-    return jsonOut({ ok: true, data: { status: 'accepted' } });
-  } else {
-    sheet.deleteRow(existing._row);
-    return jsonOut({ ok: true, data: { status: 'rejected' } });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const db = getDb();
+    const sheet = db.ss.getSheetByName(SHEET_FRIENDS);
+    const key = pairKey(user.username, other);
+    const existing = readTable(sheet).find(r => r.pairKey === key && r.status === 'pending' && r.requestedBy !== user.username);
+    if (!existing) {
+      return jsonOut({ ok: false, errorCode: 'REQUEST_NOT_FOUND', message: 'Friend request not found.' });
+    }
+    if (accept) {
+      sheet.getRange(existing._row, 4).setValue('accepted');
+      sheet.getRange(existing._row, 6).setValue(Date.now());
+      return jsonOut({ ok: true, data: { status: 'accepted' } });
+    } else {
+      sheet.deleteRow(existing._row);
+      return jsonOut({ ok: true, data: { status: 'rejected' } });
+    }
+  } finally {
+    lock.releaseLock();
   }
 }
 
 function handleFriendRemove(user, req) {
   const other = normalizeUsername(req.username);
-  const db = getDb();
-  const sheet = db.ss.getSheetByName(SHEET_FRIENDS);
-  const key = pairKey(user.username, other);
-  const rows = readTable(sheet);
-  const existing = rows.find(r => r.pairKey === key);
-  if (existing) sheet.deleteRow(existing._row);
-  return jsonOut({ ok: true, data: { removed: true } });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const db = getDb();
+    const sheet = db.ss.getSheetByName(SHEET_FRIENDS);
+    const key = pairKey(user.username, other);
+    const existing = readTable(sheet).find(r => r.pairKey === key);
+    if (existing) sheet.deleteRow(existing._row);
+    return jsonOut({ ok: true, data: { removed: true } });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function areFriends(db, u1, u2) {
@@ -683,8 +792,17 @@ function loadGroupFile(driveFileId) {
   return { file, data: JSON.parse(file.getBlob().getDataAsString('UTF-8')) };
 }
 
-function saveGroupFile(file, groupObj) {
+function saveGroupFile(file, groupObj, db, rowNumber) {
   file.setContent(JSON.stringify(groupObj));
+  if (db && rowNumber) {
+    const membersCsv = ',' + (groupObj.members || []).map(m => m.username).join(',') + ',';
+    const pendingCsv = ',' + (groupObj.pendingInvites || []).join(',') + ',';
+    db.ss.getSheetByName(SHEET_GROUPS).getRange(rowNumber, 6, 1, 3).setValues([[
+      groupObj.updatedAt || Date.now(),
+      sanitizeCell(membersCsv),
+      sanitizeCell(pendingCsv)
+    ]]);
+  }
 }
 
 function isMember(group, username) {
@@ -700,8 +818,16 @@ function handleGroupsList(user) {
   const indexRows = readTable(db.ss.getSheetByName(SHEET_GROUPS));
   const joined = [];
   const invites = [];
+  const token = ',' + user.username + ',';
 
   indexRows.forEach(row => {
+    const membersCsv = String(row.membersCsv || '');
+    const pendingCsv = String(row.pendingCsv || '');
+    // Skip Drive reads for groups this user is neither a member of nor invited to (when indexed)
+    const hasIndex = membersCsv.length > 0 || pendingCsv.length > 0;
+    if (hasIndex && !membersCsv.includes(token) && !pendingCsv.includes(token)) {
+      return;
+    }
     try {
       const { data: g } = loadGroupFile(row.driveFileId);
       if (isMember(g, user.username)) {
@@ -709,9 +835,7 @@ function handleGroupsList(user) {
       } else if (Array.isArray(g.pendingInvites) && g.pendingInvites.includes(user.username)) {
         invites.push(summarizeGroup(g));
       }
-    } catch (e) {
-      // Skip missing Drive files gracefully
-    }
+    } catch (e) {}
   });
 
   return jsonOut({ ok: true, data: { groups: joined, invites } });
@@ -738,9 +862,9 @@ function handleGroupCreate(user, req) {
   try {
     const title = String(req.title || '').trim().slice(0, 120);
     const docHash = String(req.docHash || '').trim();
-    const docType = String(req.docType || 'epub').trim();
-    if (!title || !docHash) {
-      return jsonOut({ ok: false, errorCode: 'INVALID_GROUP', message: 'Title and document hash are required.' });
+    const docType = String(req.docType || 'epub').trim().slice(0, 16);
+    if (!title || !isValidDocHash(docHash)) {
+      return jsonOut({ ok: false, errorCode: 'INVALID_GROUP', message: 'Valid title and document hash are required.' });
     }
     const db = getDb();
     const groupId = 'grp_' + Utilities.getUuid().replace(/-/g, '').slice(0, 16);
@@ -756,13 +880,23 @@ function handleGroupCreate(user, req) {
       revision: 1,
       members: [{ username: user.username, joinedAt: now, progress: 0.0, progressLabel: '' }],
       pendingInvites: [],
-      items: [],       // shared notes, comments, quotes, voice note metadata
+      items: [],
       processedMutations: [],
       createdAt: now,
       updatedAt: now
     };
     const file = db.folder.createFile('group_' + groupId + '.json', JSON.stringify(groupObj), MimeType.PLAIN_TEXT);
-    db.ss.getSheetByName(SHEET_GROUPS).appendRow([groupId, file.getId(), docHash, title, now, now]);
+    const membersCsv = ',' + user.username + ',';
+    db.ss.getSheetByName(SHEET_GROUPS).appendRow([
+      groupId,
+      file.getId(),
+      sanitizeCell(docHash),
+      sanitizeCell(title),
+      now,
+      now,
+      sanitizeCell(membersCsv),
+      ','
+    ]);
     return jsonOut({ ok: true, data: { group: summarizeGroup(groupObj) } });
   } finally {
     lock.releaseLock();
@@ -791,7 +925,7 @@ function handleGroupJoinCode(user, req) {
           g.pendingInvites = (g.pendingInvites || []).filter(u => u !== user.username);
           g.revision += 1;
           g.updatedAt = Date.now();
-          saveGroupFile(file, g);
+          saveGroupFile(file, g, db, indexRows[i]._row);
         }
         return jsonOut({ ok: true, data: { group: summarizeGroup(g) } });
       }
@@ -829,7 +963,7 @@ function handleGroupInvite(user, req) {
     if (!g.pendingInvites.includes(target)) {
       g.pendingInvites.push(target);
       g.updatedAt = Date.now();
-      saveGroupFile(file, g);
+      saveGroupFile(file, g, db, row._row);
     }
     return jsonOut({ ok: true, data: { invited: target } });
   } finally {
@@ -855,7 +989,7 @@ function handleGroupRespondInvite(user, req) {
       g.revision += 1;
     }
     g.updatedAt = Date.now();
-    saveGroupFile(file, g);
+    saveGroupFile(file, g, db, row._row);
     return jsonOut({ ok: true, data: { accepted: Boolean(req.accept), group: summarizeGroup(g) } });
   } finally {
     lock.releaseLock();
@@ -886,7 +1020,7 @@ function handleGroupSettings(user, req) {
     }
     g.revision += 1;
     g.updatedAt = Date.now();
-    saveGroupFile(file, g);
+    saveGroupFile(file, g, db, row._row);
     return jsonOut({ ok: true, data: { group: summarizeGroup(g) } });
   } finally {
     lock.releaseLock();
@@ -911,7 +1045,7 @@ function handleGroupRemoveMember(user, req) {
     g.members = g.members.filter(m => m.username !== target);
     g.revision += 1;
     g.updatedAt = Date.now();
-    saveGroupFile(file, g);
+    saveGroupFile(file, g, db, row._row);
     return jsonOut({ ok: true, data: { group: summarizeGroup(g) } });
   } finally {
     lock.releaseLock();
@@ -936,7 +1070,7 @@ function handleGroupTransferAdmin(user, req) {
     g.admin = target;
     g.revision += 1;
     g.updatedAt = Date.now();
-    saveGroupFile(file, g);
+    saveGroupFile(file, g, db, row._row);
     return jsonOut({ ok: true, data: { group: summarizeGroup(g) } });
   } finally {
     lock.releaseLock();
@@ -970,7 +1104,7 @@ function handleGroupLeave(user, req) {
           item.updatedAt = now;
           item.revision = g.revision;
           if (item.voiceDriveFileId) {
-            try { DriveApp.getFileById(item.voiceDriveFileId).setTrashed(true); } catch (e) {}
+            trashVerifiedVoiceFile(db, g.groupId, item.voiceDriveFileId);
           }
         }
       });
@@ -978,11 +1112,18 @@ function handleGroupLeave(user, req) {
       g.revision += 1;
     }
     g.updatedAt = Date.now();
-    saveGroupFile(file, g);
+    saveGroupFile(file, g, db, row._row);
     return jsonOut({ ok: true, data: { left: true } });
   } finally {
     lock.releaseLock();
   }
+}
+
+function lookupServerVoiceFileId(db, groupId, noteId, author) {
+  const sheet = ensureSheet(db.ss, SHEET_VOICE, ['driveFileId', 'groupId', 'noteId', 'author', 'sizeBytes', 'createdAt']);
+  const rows = readTable(sheet);
+  const match = rows.find(r => r.groupId === groupId && r.noteId === noteId && r.author === author);
+  return match ? String(match.driveFileId) : '';
 }
 
 function handleGroupSync(user, req) {
@@ -1023,7 +1164,7 @@ function handleGroupSync(user, req) {
 
     mutations.forEach(mut => {
       if (!mut || !mut.mutationId || !mut.itemId) return;
-      if (seenMuts.has(mut.mutationId)) return; // Idempotent retry
+      if (seenMuts.has(mut.mutationId)) return;
       seenMuts.add(mut.mutationId);
       g.processedMutations.push(mut.mutationId);
       if (g.processedMutations.length > 500) {
@@ -1042,22 +1183,33 @@ function handleGroupSync(user, req) {
           changed = true;
         }
       } else if (mut.op === 'upsert' && mut.item) {
+        // Never trust client-supplied voiceDriveFileId; resolve only from VoiceFiles created by voice_upload
+        const sanitizedIncoming = Object.assign({}, mut.item);
+        delete sanitizedIncoming.voiceDriveFileId;
+        const serverVoiceId = lookupServerVoiceFileId(db, groupId, mut.itemId, user.username);
+
         if (idx >= 0) {
-          if (g.items[idx].author !== user.username) return; // Only author can edit
+          if (g.items[idx].author !== user.username) return;
           g.revision += 1;
-          g.items[idx] = Object.assign({}, g.items[idx], mut.item, {
+          // Preserve existing anchor and voiceDriveFileId if edit omits them
+          const preservedAnchor = sanitizedIncoming.anchor || g.items[idx].anchor || null;
+          const preservedVoiceId = serverVoiceId || g.items[idx].voiceDriveFileId || null;
+          g.items[idx] = Object.assign({}, g.items[idx], sanitizedIncoming, {
             id: mut.itemId,
             author: user.username,
+            anchor: preservedAnchor,
+            voiceDriveFileId: preservedVoiceId,
             updatedAt: now,
             revision: g.revision,
             deleted: false
           });
         } else {
           g.revision += 1;
-          g.items.push(Object.assign({}, mut.item, {
+          g.items.push(Object.assign({}, sanitizedIncoming, {
             id: mut.itemId,
             author: user.username,
-            createdAt: mut.item.createdAt || now,
+            voiceDriveFileId: serverVoiceId || null,
+            createdAt: sanitizedIncoming.createdAt || now,
             updatedAt: now,
             revision: g.revision,
             deleted: false
@@ -1069,7 +1221,7 @@ function handleGroupSync(user, req) {
 
     if (changed) {
       g.updatedAt = Date.now();
-      saveGroupFile(file, g);
+      saveGroupFile(file, g, db, row._row);
     }
 
     const deltaItems = g.items.filter(it => Number(it.revision || 0) > lastRevision);
@@ -1180,12 +1332,24 @@ function handleChatAck(user, req) {
 }
 
 // ==========================================
-// Phase 6: Voice Notes (Private Drive files)
+// Phase 6: Voice Notes (Verified via VoiceFiles)
 // ==========================================
+
+function isVerifiedVoiceFile(db, groupId, driveFileId) {
+  const sheet = ensureSheet(db.ss, SHEET_VOICE, ['driveFileId', 'groupId', 'noteId', 'author', 'sizeBytes', 'createdAt']);
+  return readTable(sheet).find(r => r.driveFileId === driveFileId && r.groupId === groupId) || null;
+}
+
+function trashVerifiedVoiceFile(db, groupId, driveFileId) {
+  const rec = isVerifiedVoiceFile(db, groupId, driveFileId);
+  if (!rec) return;
+  try { DriveApp.getFileById(driveFileId).setTrashed(true); } catch (e) {}
+  db.ss.getSheetByName(SHEET_VOICE).deleteRow(rec._row);
+}
 
 function handleVoiceUpload(user, req) {
   const groupId = String(req.groupId || '');
-  const noteId = String(req.noteId || '');
+  const noteId = String(req.noteId || '').replace(/[^a-zA-Z0-9_-]/g, '');
   const base64Data = String(req.base64Data || '');
   if (!groupId || !noteId || !base64Data) {
     return jsonOut({ ok: false, errorCode: 'INVALID_VOICE', message: 'Missing voice payload.' });
@@ -1194,17 +1358,27 @@ function handleVoiceUpload(user, req) {
   if (bytes.length === 0 || bytes.length > MAX_VOICE_BYTES) {
     return jsonOut({ ok: false, errorCode: 'VOICE_SIZE_LIMIT', message: 'Voice note must be under 500 KB.' });
   }
-  const db = getDb();
-  const row = findGroupRow(db, groupId);
-  if (!row) return jsonOut({ ok: false, errorCode: 'GROUP_NOT_FOUND', message: 'Group not found.' });
-  const { data: g } = loadGroupFile(row.driveFileId);
-  if (!isMember(g, user.username)) {
-    return jsonOut({ ok: false, errorCode: 'FORBIDDEN', message: 'Membership required.' });
-  }
 
-  const blob = Utilities.newBlob(bytes, 'audio/mp4', 'voice_' + noteId + '.m4a');
-  const file = db.folder.createFile(blob);
-  return jsonOut({ ok: true, data: { driveFileId: file.getId(), sizeBytes: bytes.length } });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const db = getDb();
+    const row = findGroupRow(db, groupId);
+    if (!row) return jsonOut({ ok: false, errorCode: 'GROUP_NOT_FOUND', message: 'Group not found.' });
+    const { data: g } = loadGroupFile(row.driveFileId);
+    if (!isMember(g, user.username)) {
+      return jsonOut({ ok: false, errorCode: 'FORBIDDEN', message: 'Membership required.' });
+    }
+
+    const blob = Utilities.newBlob(bytes, 'audio/mp4', 'voice_' + noteId + '.m4a');
+    const file = db.folder.createFile(blob);
+    const voiceSheet = ensureSheet(db.ss, SHEET_VOICE, ['driveFileId', 'groupId', 'noteId', 'author', 'sizeBytes', 'createdAt']);
+    voiceSheet.appendRow([file.getId(), groupId, noteId, sanitizeCell(user.username), bytes.length, Date.now()]);
+
+    return jsonOut({ ok: true, data: { driveFileId: file.getId(), sizeBytes: bytes.length } });
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function handleVoiceDownload(user, req) {
@@ -1217,8 +1391,9 @@ function handleVoiceDownload(user, req) {
   if (!isMember(g, user.username) && !isRoot(user)) {
     return jsonOut({ ok: false, errorCode: 'FORBIDDEN', message: 'Membership required.' });
   }
+  const verified = isVerifiedVoiceFile(db, groupId, driveFileId);
   const item = (g.items || []).find(it => it.voiceDriveFileId === driveFileId && !it.deleted);
-  if (!item) {
+  if (!verified || !item) {
     return jsonOut({ ok: false, errorCode: 'VOICE_NOT_FOUND', message: 'Recording not found or deleted.' });
   }
   const file = DriveApp.getFileById(driveFileId);
@@ -1229,30 +1404,36 @@ function handleVoiceDownload(user, req) {
 function handleVoiceDelete(user, req) {
   const groupId = String(req.groupId || '');
   const driveFileId = String(req.driveFileId || '');
-  const db = getDb();
-  const row = findGroupRow(db, groupId);
-  if (!row) return jsonOut({ ok: false, errorCode: 'GROUP_NOT_FOUND', message: 'Group not found.' });
-  const { data: g } = loadGroupFile(row.driveFileId);
-  const item = (g.items || []).find(it => it.voiceDriveFileId === driveFileId);
-  if (!item) return jsonOut({ ok: false, errorCode: 'VOICE_NOT_FOUND', message: 'Not found.' });
-  if (item.author !== user.username && g.admin !== user.username && !isRoot(user)) {
-    return jsonOut({ ok: false, errorCode: 'FORBIDDEN', message: 'Not authorized to delete recording.' });
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const db = getDb();
+    const row = findGroupRow(db, groupId);
+    if (!row) return jsonOut({ ok: false, errorCode: 'GROUP_NOT_FOUND', message: 'Group not found.' });
+    const { data: g } = loadGroupFile(row.driveFileId);
+    const verified = isVerifiedVoiceFile(db, groupId, driveFileId);
+    if (!verified) return jsonOut({ ok: false, errorCode: 'VOICE_NOT_FOUND', message: 'Not found.' });
+    if (verified.author !== user.username && g.admin !== user.username && !isRoot(user)) {
+      return jsonOut({ ok: false, errorCode: 'FORBIDDEN', message: 'Not authorized to delete recording.' });
+    }
+    trashVerifiedVoiceFile(db, groupId, driveFileId);
+    return jsonOut({ ok: true, data: { deleted: true } });
+  } finally {
+    lock.releaseLock();
   }
-  try { DriveApp.getFileById(driveFileId).setTrashed(true); } catch (e) {}
-  return jsonOut({ ok: true, data: { deleted: true } });
 }
 
 // ==========================================
-// Root User Privileged Actions
+// Root User Privileged Actions (Safe Audit Logging)
 // ==========================================
 
 function logRootAction(db, actor, action, target, details) {
   db.ss.getSheetByName(SHEET_AUDIT).appendRow([
     new Date().toISOString(),
-    actor.username,
-    action,
-    target || '',
-    details || ''
+    sanitizeCell(actor.username),
+    sanitizeCell(action),
+    sanitizeCell(target || ''),
+    sanitizeCell(details || '')
   ]);
 }
 
@@ -1325,8 +1506,18 @@ function handleRootAction(user, action, req) {
       }
       g.revision += 1;
       g.updatedAt = Date.now();
-      saveGroupFile(file, g);
-      logRootAction(db, user, action, g.groupId, JSON.stringify(req));
+      saveGroupFile(file, g, db, row._row);
+
+      // Log ONLY safe named fields (never log req.token)
+      const safeLog = {
+        groupId: g.groupId,
+        newAdmin: req.newAdmin || null,
+        joiningMode: req.joiningMode || null,
+        resetJoinCode: Boolean(req.resetJoinCode),
+        addMember: req.addMember || null,
+        removeMember: req.removeMember || null
+      };
+      logRootAction(db, user, action, g.groupId, JSON.stringify(safeLog));
       return jsonOut({ ok: true, data: { group: summarizeGroup(g) } });
     }
 
@@ -1343,11 +1534,11 @@ function handleRootAction(user, action, req) {
         item.updatedAt = Date.now();
         item.revision = g.revision;
         if (item.voiceDriveFileId) {
-          try { DriveApp.getFileById(item.voiceDriveFileId).setTrashed(true); } catch (e) {}
+          trashVerifiedVoiceFile(db, g.groupId, item.voiceDriveFileId);
         }
-        saveGroupFile(file, g);
+        saveGroupFile(file, g, db, row._row);
       }
-      logRootAction(db, user, action, req.groupId, 'Removed item ' + req.itemId);
+      logRootAction(db, user, action, req.groupId, 'Removed item ' + String(req.itemId || ''));
       return jsonOut({ ok: true, data: { removed: true } });
     }
 
@@ -1370,19 +1561,55 @@ function handleRootAction(user, action, req) {
       if (!target) return jsonOut({ ok: false, errorCode: 'USER_NOT_FOUND', message: 'User not found.' });
       if (req.op === 'disable') {
         sheet.getRange(target._row, 7).setValue(true);
-        revokeUserTokens(db.ss, targetName);
+        revokeUserTokensLocked(db.ss, targetName);
       } else if (req.op === 'enable') {
         sheet.getRange(target._row, 7).setValue(false);
       } else if (req.op === 'reset_password' && req.newPassword) {
         const salt = Utilities.getUuid();
-        const hash = slowHashPassword(String(req.newPassword), salt);
+        const hash = slowHashPasswordV2(String(req.newPassword), salt);
         sheet.getRange(target._row, 3, 1, 2).setValues([[salt, hash]]);
-        revokeUserTokens(db.ss, targetName);
+        revokeUserTokensLocked(db.ss, targetName);
       } else if (req.op === 'delete') {
-        revokeUserTokens(db.ss, targetName);
+        // 1. Reserve deleted username so it cannot be re-registered
+        ensureSheet(db.ss, SHEET_DELETED, ['usernameLower', 'deletedAt'])
+          .appendRow([sanitizeCell(targetName.toLowerCase()), Date.now()]);
+
+        // 2. Revoke tokens
+        revokeUserTokensLocked(db.ss, targetName);
+
+        // 3. Remove all friendships
+        const fSheet = db.ss.getSheetByName(SHEET_FRIENDS);
+        const fRows = readTable(fSheet);
+        for (let i = fRows.length - 1; i >= 0; i--) {
+          if (fRows[i].userA === targetName || fRows[i].userB === targetName) {
+            fSheet.deleteRow(fRows[i]._row);
+          }
+        }
+
+        // 4. Remove from all groups' members and pendingInvites
+        const gRows = readTable(db.ss.getSheetByName(SHEET_GROUPS));
+        gRows.forEach(gr => {
+          try {
+            const { file, data: g } = loadGroupFile(gr.driveFileId);
+            const wasMember = isMember(g, targetName);
+            const wasInvited = (g.pendingInvites || []).includes(targetName);
+            if (wasMember || wasInvited) {
+              g.members = (g.members || []).filter(m => m.username !== targetName);
+              g.pendingInvites = (g.pendingInvites || []).filter(u => u !== targetName);
+              if (g.admin === targetName && g.members.length > 0) {
+                g.admin = g.members[0].username;
+              }
+              g.revision += 1;
+              g.updatedAt = Date.now();
+              saveGroupFile(file, g, db, gr._row);
+            }
+          } catch (e) {}
+        });
+
+        // 5. Delete user row
         sheet.deleteRow(target._row);
       }
-      logRootAction(db, user, action, targetName, 'op=' + req.op);
+      logRootAction(db, user, action, targetName, 'op=' + String(req.op || ''));
       return jsonOut({ ok: true, data: { applied: true } });
     }
 
@@ -1408,8 +1635,8 @@ function handleRootAction(user, action, req) {
       const restored = JSON.parse(backupFile.getBlob().getDataAsString('UTF-8'));
       restored.revision = Math.max(Number(current.revision || 0), Number(restored.revision || 0)) + 1;
       restored.updatedAt = Date.now();
-      saveGroupFile(file, restored);
-      logRootAction(db, user, action, req.groupId, 'Restored backup ' + req.backupFileId);
+      saveGroupFile(file, restored, db, row._row);
+      logRootAction(db, user, action, req.groupId, 'Restored backup ' + String(req.backupFileId || ''));
       return jsonOut({ ok: true, data: { group: summarizeGroup(restored) } });
     }
   } finally {

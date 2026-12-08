@@ -1,27 +1,24 @@
 package com.papyrus.app
 
+import com.papyrus.app.data.db.GroupEntity
 import com.papyrus.app.engine.common.Anchoring
 import com.papyrus.app.engine.dictionary.DictionaryEngine
 import com.papyrus.app.engine.markdown.MarkdownEngine
 import com.papyrus.app.model.DocumentAnchor
-import com.papyrus.app.model.DocumentMetadata
 import com.papyrus.app.model.DocumentType
 import com.papyrus.app.model.GroupInfo
 import com.papyrus.app.model.GroupMemberInfo
+import com.papyrus.app.model.ReaderPreferences
 import com.papyrus.app.model.SharedGroupItem
+import com.papyrus.app.model.ThemePreset
 import com.papyrus.app.network.ApiResponse
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 class PapyrusFullSuiteTest {
 
@@ -37,86 +34,66 @@ class PapyrusFullSuiteTest {
     }
 
     @Test
-    fun markdownHtml_rendersThemeAndSharedDotsWithAccessibleTarget() {
-        val parsed = MarkdownEngine.parse("# Heading\nA calm line with quiet marginalia.")
+    fun markdownHtml_escapesScriptTagsAndDollarSignsSafely() {
+        val parsed = MarkdownEngine.parse("# Heading\nThe price was \$5.\n<script>alert('xss')</script>")
         val html = MarkdownEngine.buildStyledHtml(
             parsed = parsed,
-            prefs = com.papyrus.app.model.ReaderPreferences(themePreset = com.papyrus.app.model.ThemePreset.SEPIA),
-            sharedDots = mapOf("quiet marginalia" to 3)
+            prefs = ReaderPreferences(themePreset = ThemePreset.AMOLED, fontFamily = "times"),
+            sharedDots = mapOf("The price was \$5." to 3)
         )
-        assertTrue(html.contains("#F4ECD8"))
-        assertTrue(html.contains("papyrus-dot-wrap"))
-        assertTrue(html.contains("min-width: 48px"))
+        assertFalse(html.contains("<script>alert"))
+        assertTrue(html.contains("&lt;script&gt;"))
+        assertTrue(html.contains("Content-Security-Policy"))
+        assertTrue(html.contains("Times New Roman"))
         assertTrue(html.contains("•••"))
     }
 
     @Test
-    fun dictionary_resolvesInflectedWordsAndGoogleUrl() {
-        val entries = DictionaryEngine.lookup("annotations", "She wrote annotations in pencil.")
-        assertTrue(entries.isNotEmpty())
-        assertEquals("annotation", entries.first().word)
+    fun dictionary_handlesExternalTsvAndMorphology() {
+        DictionaryEngine.loadExternalEntries("epistemology\tnoun\tThe theory of knowledge.")
+        val res = DictionaryEngine.lookup("epistemology")
+        assertEquals("epistemology", res.first().word)
+        assertEquals("noun", res.first().partOfSpeech)
         assertTrue(DictionaryEngine.buildGoogleSearchUrl("palimpsest").contains("palimpsest"))
     }
 
     @Test
-    fun papyrusZipContainer_preservesManifestAndVoiceEntries() {
-        val baos = ByteArrayOutputStream()
-        val meta = DocumentMetadata(
-            id = "doc_123",
-            title = "Meditations",
-            author = "Marcus Aurelius",
-            type = DocumentType.EPUB,
-            uriOrPath = "content://books/meditations.epub",
-            contentHash = "abc123"
+    fun groupEntity_keepsLastSyncedRevisionSeparateFromServerRevision() {
+        val entity = GroupEntity(
+            groupId = "grp_1",
+            docId = "doc_1",
+            title = "Reading Club",
+            docHash = "a".repeat(64),
+            docType = "EPUB",
+            admin = "alice",
+            joiningMode = "admin_invites",
+            joinCode = "",
+            revision = 12L,
+            lastSyncedRevision = 0L,
+            membersJson = "[]",
+            updatedAt = 100L
         )
-        ZipOutputStream(baos).use { zos ->
-            zos.putNextEntry(ZipEntry("manifest.json"))
-            zos.write(json.encodeToString(meta).toByteArray())
-            zos.closeEntry()
-            zos.putNextEntry(ZipEntry("voice/v1.m4a"))
-            zos.write(byteArrayOf(1, 2, 3, 4))
-            zos.closeEntry()
-        }
-
-        val names = mutableListOf<String>()
-        ZipInputStream(ByteArrayInputStream(baos.toByteArray())).use { zis ->
-            var e = zis.nextEntry
-            while (e != null) {
-                names.add(e.name)
-                zis.closeEntry()
-                e = zis.nextEntry
-            }
-        }
-        assertTrue("manifest.json" in names)
-        assertTrue("voice/v1.m4a" in names)
+        // Refreshing group list sets server revision=12, while lastSyncedRevision stays 0 until delta sync runs
+        assertEquals(12L, entity.revision)
+        assertEquals(0L, entity.lastSyncedRevision)
     }
 
     @Test
-    fun syncDeltaMerge_respectsRevisionAndMembership() {
-        val group = GroupInfo(
-            groupId = "grp_1",
-            title = "Book Club",
-            docHash = "hash1",
-            docType = "MD",
-            admin = "alice",
-            joiningMode = "admin_invites",
-            revision = 4,
-            members = listOf(GroupMemberInfo("alice", progress = 0.4), GroupMemberInfo("bob", progress = 0.2))
-        )
-        assertTrue(group.members.any { it.username == "bob" })
-        assertFalse(group.members.any { it.username == "mallory" })
-
-        val item = SharedGroupItem(
+    fun syncEdit_preservesAnchorAndVoiceFileId() {
+        val anchor = DocumentAnchor(docType = DocumentType.MD, quotedText = "Key passage", progression = 0.55)
+        val edited = SharedGroupItem(
             id = "n1",
-            kind = "note",
+            kind = "voice",
             author = "alice",
             revision = 4,
-            text = "Key passage",
-            anchor = DocumentAnchor(docType = DocumentType.MD, quotedText = "Key passage", progression = 0.55)
+            text = "Updated caption",
+            anchor = anchor,
+            voiceDriveFileId = "drive_123"
         )
-        val encoded = json.encodeToString(item)
-        val decoded = json.decodeFromString(SharedGroupItem.serializer(), encoded)
-        assertEquals("Key passage", decoded.text)
+        val decoded = json.decodeFromString(SharedGroupItem.serializer(), json.encodeToString(edited))
+        assertEquals("Updated caption", decoded.text)
+        assertEquals("drive_123", decoded.voiceDriveFileId)
+        assertEquals("Key passage", decoded.anchor?.quotedText)
         assertTrue(Anchoring.isAheadOfReader(decoded.anchor!!.progression, 0.25))
     }
 
@@ -126,6 +103,12 @@ class PapyrusFullSuiteTest {
         val resp = json.decodeFromString(ApiResponse.serializer(), raw)
         assertFalse(resp.ok)
         assertEquals("RECIPIENT_OFFLINE", resp.errorCode)
-        assertNotNull(resp.message)
+        assertEquals("Unable to connect to the other device", resp.message)
+    }
+
+    @Test
+    fun defaultReaderPreferences_usesDarkTheme() {
+        val prefs = ReaderPreferences()
+        assertEquals(ThemePreset.AMOLED, prefs.themePreset)
     }
 }

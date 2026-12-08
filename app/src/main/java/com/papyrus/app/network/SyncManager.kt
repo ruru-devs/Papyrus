@@ -55,11 +55,12 @@ class SyncManager(
         val parsed = groupsArr.map { json.decodeFromJsonElement(GroupInfo.serializer(), it) }
         val allDocs = db.documentDao().getAll()
         parsed.forEach { g ->
+            val existing = db.groupDao().getById(g.groupId)
             val matchingDoc = allDocs.firstOrNull { it.contentHash == g.docHash }
             db.groupDao().upsert(
                 GroupEntity(
                     groupId = g.groupId,
-                    docId = matchingDoc?.id,
+                    docId = matchingDoc?.id ?: existing?.docId,
                     title = g.title,
                     docHash = g.docHash,
                     docType = g.docType,
@@ -67,6 +68,7 @@ class SyncManager(
                     joiningMode = g.joiningMode,
                     joinCode = g.joinCode,
                     revision = g.revision,
+                    lastSyncedRevision = existing?.lastSyncedRevision ?: 0L,
                     membersJson = json.encodeToString(g.members),
                     updatedAt = g.updatedAt
                 )
@@ -166,7 +168,7 @@ class SyncManager(
             return Result.failure(IllegalStateException("Not signed in."))
         }
         val groupRow = db.groupDao().getById(groupId)
-        val lastRev = groupRow?.revision ?: 0L
+        val lastRev = groupRow?.lastSyncedRevision ?: 0L
 
         val pendingAll = db.pendingSyncDao().getAll().filter { it.groupId == groupId }
         val mutations = mutableListOf<JsonObject>()
@@ -237,6 +239,7 @@ class SyncManager(
                 joiningMode = updatedGroup.joiningMode,
                 joinCode = updatedGroup.joinCode,
                 revision = updatedGroup.revision,
+                lastSyncedRevision = updatedGroup.revision,
                 membersJson = json.encodeToString(updatedGroup.members),
                 updatedAt = updatedGroup.updatedAt
             )

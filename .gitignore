@@ -13,3 +13,4 @@ local.properties
 # Built APKs (Papyrus.apk exceeds GitHub's 100 MB file limit)
 *.apk
 *.aab
+lithium.apk

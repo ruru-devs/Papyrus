@@ -107,6 +107,15 @@ fun LibraryScreen(
     val allCollections = remember(docs) { docs.flatMap { it.collections }.distinct().sorted() }
     val allTags = remember(docs) { docs.flatMap { it.tags }.distinct().sorted() }
 
+    // Auto-rescan watched folders when opening Library
+    androidx.compose.runtime.LaunchedEffect(folderUris) {
+        if (folderUris.isNotEmpty()) {
+            folderUris.forEach { uriStr ->
+                runCatching { container.libraryImporter.scanFolderTree(Uri.parse(uriStr)) }
+            }
+        }
+    }
+
     val resumeDoc = remember(docs, lastDocId) {
         docs.firstOrNull { it.id == lastDocId } ?: docs.firstOrNull { it.lastOpenedAt > 0L }
     }
@@ -426,7 +435,7 @@ fun LibraryScreen(
                     )
                     OutlinedButton(onClick = {
                         scope.launch {
-                            container.db.documentDao().deleteById(doc.id)
+                            container.libraryImporter.removeDocument(doc.id)
                             editingDoc = null
                             snackbarHostState.showSnackbar("Removed from library (source file untouched).")
                         }
