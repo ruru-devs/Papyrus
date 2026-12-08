@@ -1,0 +1,1757 @@
+package com.papyrus.app.ui.screens
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentContainerView
+import com.papyrus.app.AppContainer
+import com.papyrus.app.data.companion.toEntity
+import com.papyrus.app.data.companion.toModel
+import com.papyrus.app.data.db.ReadingSessionEntity
+import com.papyrus.app.data.db.SharedItemEntity
+import com.papyrus.app.engine.common.Anchoring
+import com.papyrus.app.engine.dictionary.DictionaryEngine
+import com.papyrus.app.engine.markdown.MarkdownEngine
+import com.papyrus.app.engine.markdown.ParsedMarkdown
+import com.papyrus.app.engine.pdf.PdfEngine
+import com.papyrus.app.engine.pdf.PdfPageText
+import com.papyrus.app.model.AnnotationItem
+import com.papyrus.app.model.BookmarkItem
+import com.papyrus.app.model.BookshelfStatus
+import com.papyrus.app.model.DocumentAnchor
+import com.papyrus.app.model.DocumentMetadata
+import com.papyrus.app.model.DocumentType
+import com.papyrus.app.model.GroupMemberInfo
+import com.papyrus.app.model.HighlightColor
+import com.papyrus.app.model.PdfColorFilter
+import com.papyrus.app.model.PdfFitMode
+import com.papyrus.app.model.QuoteItem
+import com.papyrus.app.model.ReaderPreferences
+import com.papyrus.app.model.ReadingMode
+import com.papyrus.app.model.ReadingPosition
+import com.papyrus.app.model.SharedGroupItem
+import com.papyrus.app.model.TextAlignment
+import com.papyrus.app.model.ThemePreset
+import com.papyrus.app.ui.theme.readerPaletteFor
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import org.readium.r2.navigator.Decoration
+import org.readium.r2.navigator.epub.EpubNavigatorFactory
+import org.readium.r2.navigator.epub.EpubNavigatorFragment
+import org.readium.r2.shared.ExperimentalReadiumApi
+import org.readium.r2.shared.publication.Locator
+import org.readium.r2.shared.publication.Publication
+import java.io.File
+import java.util.UUID
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalReadiumApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun ReaderScreen(
+    container: AppContainer,
+    docId: String,
+    initialSearchQuery: String? = null,
+    onBack: () -> Unit,
+    onOpenSearchForDoc: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    val json = remember { Json { ignoreUnknownKeys = true; encodeDefaults = true } }
+
+    val prefs by container.settings.readerPreferencesFlow.collectAsState(initial = ReaderPreferences())
+    val auth by container.settings.authSessionFlow.collectAsState(initial = com.papyrus.app.data.prefs.AuthSession())
+    val groupShareMap by container.settings.groupNoteSharingFlow.collectAsState(initial = emptyMap())
+    val palette = remember(prefs) {
+        readerPaletteFor(prefs.themePreset, prefs.customBackgroundHex, prefs.customTextHex)
+    }
+
+    var docMeta by remember { mutableStateOf<DocumentMetadata?>(null) }
+    var position by remember { mutableStateOf(ReadingPosition(docId = docId)) }
+    val annotations by container.db.annotationDao().observeForDoc(docId).collectAsState(initial = emptyList())
+    val decodedAnnotations = remember(annotations) { annotations.map { it.toModel(json) } }
+
+    val groupsForDoc by container.db.groupDao()
+        .observeForDoc(docId, docMeta?.contentHash.orEmpty())
+        .collectAsState(initial = emptyList())
+    val activeGroup = groupsForDoc.firstOrNull()
+    val sharedItems by (if (activeGroup != null) {
+        container.db.sharedItemDao().observeForGroup(activeGroup.groupId)
+    } else {
+        kotlinx.coroutines.flow.flowOf(emptyList())
+    }).collectAsState(initial = emptyList())
+
+    // Calm UI visibility: controls stay hidden until user taps reading surface
+    var controlsVisible by remember { mutableStateOf(false) }
+    var showTypographySheet by remember { mutableStateOf(false) }
+    var showAnnotationsSheet by remember { mutableStateOf(false) }
+    var showGroupSheet by remember { mutableStateOf(false) }
+
+    // Selection & annotation dialog state
+    var pendingAnchor by remember { mutableStateOf<DocumentAnchor?>(null) }
+    var showSelectionMenu by remember { mutableStateOf(false) }
+    var showDictionaryFor by remember { mutableStateOf<String?>(null) }
+    var showQuoteEditor by remember { mutableStateOf<DocumentAnchor?>(null) }
+    var showNoteEditor by remember { mutableStateOf<DocumentAnchor?>(null) }
+    var showVoiceRecorderFor by remember { mutableStateOf<DocumentAnchor?>(null) }
+    var activeSharedDotAnchor by remember { mutableStateOf<String?>(null) }
+    var expandedSharedNote by remember { mutableStateOf<SharedItemEntity?>(null) }
+
+    // Active reading timer (excludes idle time > 60s)
+    var lastInteractionAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var activeSessionMillis by remember { mutableLongStateOf(0L) }
+    var sessionStartAt by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var pagesTurnedInSession by remember { mutableIntStateOf(0) }
+
+    fun markActive() {
+        lastInteractionAt = System.currentTimeMillis()
+    }
+
+    // Load document metadata & exact reading position
+    LaunchedEffect(docId) {
+        val entity = container.db.documentDao().getById(docId)
+        if (entity != null) {
+            docMeta = entity.toModel(json)
+            container.settings.setLastOpenedDocId(docId)
+            val loadedPos = container.companionManager.loadPosition(docId)
+            if (loadedPos != null) {
+                position = loadedPos
+            }
+        }
+    }
+
+    // Active reading timer loop (ticks every 5s, excludes idle > 60s)
+    LaunchedEffect(docId) {
+        while (true) {
+            delay(5_000)
+            val now = System.currentTimeMillis()
+            if (now - lastInteractionAt <= 60_000L) {
+                activeSessionMillis += 5_000L
+            }
+        }
+    }
+
+    // Sync group on open + every 60s while reader is visible + on close
+    LaunchedEffect(activeGroup?.groupId) {
+        val gid = activeGroup?.groupId ?: return@LaunchedEffect
+        while (true) {
+            container.syncManager.syncGroup(gid, position.progress, position.progressLabel)
+            delay(60_000L)
+        }
+    }
+
+    DisposableEffect(docId) {
+        onDispose {
+            container.voiceNoteManager.release()
+            val elapsed = activeSessionMillis
+            val doc = docMeta
+            val gid = activeGroup?.groupId
+            scope.launch {
+                container.companionManager.savePosition(position)
+                if (doc != null && elapsed >= 5_000L) {
+                    val estWords = ((doc.wordCount * 0.01) * pagesTurnedInSession.coerceAtLeast(1)).toInt()
+                    container.db.sessionDao().insert(
+                        ReadingSessionEntity(
+                            id = UUID.randomUUID().toString(),
+                            docId = docId,
+                            startedAt = sessionStartAt,
+                            endedAt = System.currentTimeMillis(),
+                            activeMillis = elapsed,
+                            pagesRead = pagesTurnedInSession,
+                            wordsRead = estWords
+                        )
+                    )
+                }
+                if (gid != null) {
+                    container.syncManager.syncGroup(gid, position.progress, position.progressLabel)
+                }
+            }
+        }
+    }
+
+    fun updateProgress(newProgress: Double, label: String, mutator: (ReadingPosition) -> ReadingPosition) {
+        markActive()
+        pagesTurnedInSession += 1
+        val clamped = newProgress.coerceIn(0.0, 1.0)
+        val next = mutator(position).copy(
+            progress = clamped,
+            furthestProgress = maxOf(position.furthestProgress, clamped),
+            progressLabel = label,
+            updatedAt = System.currentTimeMillis()
+        )
+        position = next
+        scope.launch {
+            container.companionManager.savePosition(next)
+            val status = if (clamped >= 0.98) BookshelfStatus.COMPLETED.name else BookshelfStatus.CURRENTLY_READING.name
+            container.db.documentDao().updateProgress(docId, clamped, System.currentTimeMillis(), status)
+        }
+    }
+
+    suspend fun saveAnnotation(
+        anchor: DocumentAnchor,
+        color: HighlightColor,
+        noteText: String,
+        shareWithGroup: Boolean,
+        voiceFileName: String? = null,
+        voiceDurationMs: Long = 0L,
+        voiceSizeBytes: Long = 0L,
+        voiceLocalFile: File? = null
+    ) {
+        val doc = docMeta ?: return
+        val now = System.currentTimeMillis()
+        val id = UUID.randomUUID().toString()
+        val author = auth.username.ifBlank { "local" }
+        val groupId = activeGroup?.groupId
+        val item = AnnotationItem(
+            id = id,
+            docId = doc.id,
+            author = author,
+            createdAt = now,
+            updatedAt = now,
+            isShared = shareWithGroup && groupId != null,
+            groupId = if (shareWithGroup) groupId else null,
+            color = color,
+            noteText = noteText,
+            anchor = anchor,
+            voiceNoteFileName = voiceFileName,
+            voiceDurationMs = voiceDurationMs,
+            voiceSizeBytes = voiceSizeBytes
+        )
+        container.db.annotationDao().upsert(item.toEntity(json))
+        container.companionManager.syncDocumentPackage(container.db, doc.id)
+
+        if (shareWithGroup && groupId != null && auth.isSignedIn) {
+            container.syncManager.queueUpsertItem(
+                groupId = groupId,
+                item = SharedGroupItem(
+                    id = id,
+                    kind = if (voiceFileName != null) "voice" else "note",
+                    author = author,
+                    createdAt = now,
+                    updatedAt = now,
+                    text = noteText,
+                    color = color.name,
+                    anchor = anchor,
+                    voiceDurationMs = voiceDurationMs,
+                    voiceSizeBytes = voiceSizeBytes
+                ),
+                voiceLocalPath = voiceLocalFile?.absolutePath
+            )
+            container.syncManager.syncGroup(groupId, position.progress, position.progressLabel)
+        }
+    }
+
+    val doc = docMeta
+    if (doc == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Loading document...")
+        }
+        return
+    }
+
+    val cachedFile = remember(doc.id, doc.type) {
+        container.libraryImporter.localCachedFileFor(doc.id, doc.type)
+    }
+
+    val unplacedCount = remember(decodedAnnotations) { decodedAnnotations.count { !it.deleted && it.isUnplaced } }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+    ) {
+        // Core Format Surface
+        when (doc.type) {
+            DocumentType.MD -> {
+                MarkdownReaderView(
+                    file = cachedFile,
+                    prefs = prefs,
+                    annotations = decodedAnnotations,
+                    sharedItems = sharedItems,
+                    initialSearchQuery = initialSearchQuery,
+                    onTapSurface = {
+                        markActive()
+                        controlsVisible = !controlsVisible
+                    },
+                    onProgressChanged = { prog ->
+                        updateProgress(prog, "${(prog * 100).toInt()}%") { it }
+                    },
+                    onTextSelected = { selectedText, parsed ->
+                        markActive()
+                        val idx = parsed.plainText.indexOf(selectedText)
+                        val anchor = if (idx >= 0) {
+                            MarkdownEngine.createAnchor(parsed, idx, idx + selectedText.length)
+                        } else {
+                            DocumentAnchor(
+                                docType = DocumentType.MD,
+                                quotedText = selectedText,
+                                progression = position.progress
+                            )
+                        }
+                        pendingAnchor = anchor
+                        showSelectionMenu = true
+                    },
+                    onTapSharedDots = { quote ->
+                        markActive()
+                        activeSharedDotAnchor = quote
+                    }
+                )
+            }
+
+            DocumentType.PDF -> {
+                PdfReaderView(
+                    file = cachedFile,
+                    prefs = prefs,
+                    initialPage = position.pdfPage,
+                    annotations = decodedAnnotations,
+                    sharedItems = sharedItems,
+                    onTapSurface = {
+                        markActive()
+                        controlsVisible = !controlsVisible
+                    },
+                    onPageChanged = { page, total ->
+                        val prog = if (total <= 1) 1.0 else page.toDouble() / (total - 1).toDouble()
+                        updateProgress(prog, "Page ${page + 1} / $total") { it.copy(pdfPage = page) }
+                    },
+                    onSelectionAnchor = { anchor ->
+                        markActive()
+                        pendingAnchor = anchor
+                        showSelectionMenu = true
+                    },
+                    onTapSharedDots = { quote ->
+                        markActive()
+                        activeSharedDotAnchor = quote
+                    }
+                )
+            }
+
+            DocumentType.EPUB -> {
+                EpubReaderView(
+                    container = container,
+                    file = cachedFile,
+                    prefs = prefs,
+                    initialLocatorJson = position.epubLocatorJson,
+                    annotations = decodedAnnotations,
+                    onTapSurface = {
+                        markActive()
+                        controlsVisible = !controlsVisible
+                    },
+                    onLocatorChanged = { locator ->
+                        val prog = locator.locations.totalProgression ?: 0.0
+                        val label = "${(prog * 100).toInt()}%"
+                        updateProgress(prog, label) { it.copy(epubLocatorJson = locator.toJSON().toString()) }
+                    },
+                    onSelectionAnchor = { anchor ->
+                        markActive()
+                        pendingAnchor = anchor
+                        showSelectionMenu = true
+                    }
+                )
+            }
+        }
+
+        // Calm Top & Bottom Overlay Controls (hidden until tap)
+        if (controlsVisible) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                tonalElevation = 4.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(doc.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val remainingWords = ((1.0 - position.progress) * doc.wordCount).toInt().coerceAtLeast(0)
+                        val minutesLeft = (remainingWords / 230).coerceAtLeast(if (remainingWords > 0) 1 else 0)
+                        Text(
+                            "${position.progressLabel.ifBlank { "${(position.progress * 100).toInt()}%" }} · ~$minutesLeft min left · ${doc.wordCount} words",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    IconButton(onClick = { onOpenSearchForDoc(doc.id) }) {
+                        Icon(Icons.Default.Search, contentDescription = "Search document")
+                    }
+                    IconButton(onClick = {
+                        scope.launch {
+                            val bm = BookmarkItem(
+                                id = UUID.randomUUID().toString(),
+                                docId = doc.id,
+                                author = auth.username.ifBlank { "local" },
+                                createdAt = System.currentTimeMillis(),
+                                updatedAt = System.currentTimeMillis(),
+                                label = position.progressLabel.ifBlank { "${(position.progress * 100).toInt()}%" },
+                                anchor = DocumentAnchor(
+                                    docType = doc.type,
+                                    epubLocatorJson = position.epubLocatorJson,
+                                    pdfPage = position.pdfPage,
+                                    mdStartOffset = position.mdCharOffset,
+                                    progression = position.progress
+                                )
+                            )
+                            container.db.bookmarkDao().upsert(bm.toEntity(json))
+                            container.companionManager.syncDocumentPackage(container.db, doc.id)
+                            snackbar.showSnackbar("Bookmark saved")
+                        }
+                    }) {
+                        Icon(Icons.Default.Bookmark, contentDescription = "Bookmark")
+                    }
+                    IconButton(onClick = { showGroupSheet = true }) {
+                        Icon(Icons.Default.Group, contentDescription = "Reading Group")
+                    }
+                    IconButton(onClick = { showAnnotationsSheet = true }) {
+                        Icon(
+                            if (unplacedCount > 0) Icons.Default.Warning else Icons.Default.FormatQuote,
+                            contentDescription = "Annotations"
+                        )
+                    }
+                    IconButton(onClick = { showTypographySheet = true }) {
+                        Icon(Icons.Default.Settings, contentDescription = "Appearance")
+                    }
+                }
+            }
+        }
+
+        SnackbarHost(
+            hostState = snackbar,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(16.dp)
+        )
+    }
+
+    // Selection Action Dialog (Highlight / Note / Voice / Quote Vault / Dictionary)
+    if (showSelectionMenu && pendingAnchor != null) {
+        val sel = pendingAnchor!!
+        val autoShare = activeGroup != null && (groupShareMap[activeGroup.groupId] ?: false)
+        AlertDialog(
+            onDismissRequest = { showSelectionMenu = false },
+            title = { Text("Selection", maxLines = 1) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "\"${sel.quotedText.take(140)}\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HighlightColor.entries.forEach { c ->
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(c.argb or 0xFF000000))
+                                    .clickable {
+                                        showSelectionMenu = false
+                                        scope.launch {
+                                            saveAnnotation(sel, c, "", autoShare)
+                                            snackbar.showSnackbar("Highlighted (${c.label})")
+                                        }
+                                    }
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            showSelectionMenu = false
+                            showNoteEditor = sel
+                        }) { Text("Add Note") }
+                        OutlinedButton(onClick = {
+                            showSelectionMenu = false
+                            showVoiceRecorderFor = sel
+                        }) { Text("Voice Note") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            showSelectionMenu = false
+                            showQuoteEditor = sel
+                        }) { Text("Quote Vault") }
+                        OutlinedButton(onClick = {
+                            showSelectionMenu = false
+                            showDictionaryFor = sel.quotedText.split(Regex("\\s+")).firstOrNull() ?: sel.quotedText
+                        }) { Text("Dictionary") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSelectionMenu = false }) { Text("Close") }
+            }
+        )
+    }
+
+    // Dictionary Popup
+    showDictionaryFor?.let { word ->
+        val entries = remember(word) { DictionaryEngine.lookup(word, pendingAnchor?.quotedText.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showDictionaryFor = null },
+            title = { Text("Dictionary: $word") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    entries.forEach { entry ->
+                        Text("${entry.word} · ${entry.partOfSpeech}", fontWeight = FontWeight.Bold)
+                        entry.definitions.forEachIndexed { idx, def ->
+                            Text("${idx + 1}. $def", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (!entry.example.isNullOrBlank()) {
+                            Text("Context: \"${entry.example}\"", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pendingAnchor?.let { anchor ->
+                            OutlinedButton(onClick = {
+                                showDictionaryFor = null
+                                scope.launch {
+                                    saveAnnotation(anchor, HighlightColor.AMBER, "", false)
+                                    snackbar.showSnackbar("Highlighted")
+                                }
+                            }) { Text("Highlight") }
+                        }
+                        Button(onClick = { DictionaryEngine.openGoogleSearch(context, word) }) {
+                            Text("Google Search")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDictionaryFor = null }) { Text("Done") }
+            }
+        )
+    }
+
+    // Text Note Editor
+    showNoteEditor?.let { anchor ->
+        var noteText by remember { mutableStateOf("") }
+        var color by remember { mutableStateOf(HighlightColor.AMBER) }
+        val defaultShare = activeGroup != null && (groupShareMap[activeGroup.groupId] ?: false)
+        var shareToGroup by remember(anchor) { mutableStateOf(defaultShare) }
+
+        AlertDialog(
+            onDismissRequest = { showNoteEditor = null },
+            title = { Text("Add Note") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { noteText = it },
+                        label = { Text("Your note") },
+                        minLines = 3
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HighlightColor.entries.forEach { c ->
+                            Box(
+                                modifier = Modifier
+                                    .size(if (color == c) 32.dp else 26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(c.argb or 0xFF000000))
+                                    .clickable { color = c }
+                            )
+                        }
+                    }
+                    if (activeGroup != null && auth.isSignedIn) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Share with group", modifier = Modifier.weight(1f))
+                            Switch(checked = shareToGroup, onCheckedChange = { shareToGroup = it })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showNoteEditor = null
+                    scope.launch {
+                        saveAnnotation(anchor, color, noteText, shareToGroup)
+                        snackbar.showSnackbar("Note saved")
+                    }
+                }) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNoteEditor = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Quote Vault Save Dialog
+    showQuoteEditor?.let { anchor ->
+        var commentary by remember { mutableStateOf("") }
+        var tagsText by remember { mutableStateOf("") }
+        var category by remember { mutableStateOf("") }
+
+        AlertDialog(
+            onDismissRequest = { showQuoteEditor = null },
+            title = { Text("Save to Quote Vault") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("\"${anchor.quotedText.take(120)}\"", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = commentary, onValueChange = { commentary = it }, label = { Text("Commentary") })
+                    OutlinedTextField(value = tagsText, onValueChange = { tagsText = it }, label = { Text("Tags (comma separated)") })
+                    OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Category") })
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showQuoteEditor = null
+                    scope.launch {
+                        val now = System.currentTimeMillis()
+                        val quote = QuoteItem(
+                            id = UUID.randomUUID().toString(),
+                            docId = doc.id,
+                            docTitle = doc.title,
+                            docAuthor = doc.author,
+                            author = auth.username.ifBlank { "local" },
+                            createdAt = now,
+                            updatedAt = now,
+                            text = anchor.quotedText,
+                            commentary = commentary,
+                            locationLabel = position.progressLabel.ifBlank { "${(anchor.progression * 100).toInt()}%" },
+                            tags = tagsText.split(',').map { it.trim().removePrefix("#") }.filter { it.isNotEmpty() },
+                            category = category.trim(),
+                            anchor = anchor
+                        )
+                        container.db.quoteDao().upsert(quote.toEntity(json))
+                        container.companionManager.syncDocumentPackage(container.db, doc.id)
+                        snackbar.showSnackbar("Saved to Quote Vault")
+                    }
+                }) { Text("Save Quote") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuoteEditor = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Phase 6 Voice Note Recorder Dialog
+    showVoiceRecorderFor?.let { anchor ->
+        VoiceRecorderDialog(
+            container = container,
+            docId = doc.id,
+            canShareToGroup = activeGroup != null && auth.isSignedIn,
+            onDismiss = { showVoiceRecorderFor = null },
+            onSave = { file, durationMs, sizeBytes, caption, confirmShare ->
+                showVoiceRecorderFor = null
+                scope.launch {
+                    saveAnnotation(
+                        anchor = anchor,
+                        color = HighlightColor.AMBER,
+                        noteText = caption,
+                        shareWithGroup = confirmShare,
+                        voiceFileName = file.name,
+                        voiceDurationMs = durationMs,
+                        voiceSizeBytes = sizeBytes,
+                        voiceLocalFile = file
+                    )
+                    snackbar.showSnackbar(if (confirmShare) "Voice note saved & queued for group" else "Private voice note saved")
+                }
+            }
+        )
+    }
+
+    // Shared Note Dots Popup (scrollable list of users + truncated previews)
+    activeSharedDotAnchor?.let { quoted ->
+        val matchingShared = sharedItems.filter {
+            !it.deleted && (it.kind == "note" || it.kind == "voice") &&
+                it.anchorJson?.contains(quoted.take(24)) == true
+        }
+        AlertDialog(
+            onDismissRequest = { activeSharedDotAnchor = null },
+            title = { Text("Shared Notes (${matchingShared.size})") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(matchingShared, key = { it.id }) { item ->
+                        val anchor = item.anchorJson?.let { runCatching { json.decodeFromString(DocumentAnchor.serializer(), it) }.getOrNull() }
+                        val isSpoiler = anchor != null && Anchoring.isAheadOfReader(anchor.progression, position.furthestProgress)
+                        var revealed by remember(item.id) { mutableStateOf(false) }
+
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = {
+                                        if (!isSpoiler || revealed) {
+                                            activeSharedDotAnchor = null
+                                            expandedSharedNote = item
+                                        }
+                                    },
+                                    onDoubleClick = { revealed = true }
+                                )
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(item.author, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                if (isSpoiler && !revealed) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(Color(0xFF2B2B2E), RoundedCornerShape(4.dp))
+                                            .padding(8.dp)
+                                    ) {
+                                        Text("Spoiler ahead — double-tap to reveal", color = Color(0xFFD1D5DB), style = MaterialTheme.typography.bodySmall)
+                                    }
+                                } else {
+                                    val preview = if (item.kind == "voice") {
+                                        "Voice note (${item.voiceDurationMs / 1000}s) ${item.text}".trim()
+                                    } else {
+                                        item.text
+                                    }
+                                    Text(preview, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { activeSharedDotAnchor = null }) { Text("Close") }
+            }
+        )
+    }
+
+    // Expanded Shared Note + Comments + Reply + Voice Play
+    expandedSharedNote?.let { note ->
+        val comments = sharedItems.filter { !it.deleted && it.kind == "comment" && it.parentItemId == note.id }
+        var replyText by remember { mutableStateOf("") }
+        var editingNoteText by remember(note.id) { mutableStateOf<String?>(null) }
+        val gid = activeGroup?.groupId
+
+        AlertDialog(
+            onDismissRequest = { expandedSharedNote = null },
+            title = { Text("Note by ${note.author}") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (note.kind == "voice" && gid != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                scope.launch {
+                                    val res = container.syncManager.downloadSharedVoice(gid, note)
+                                    res.onSuccess { file ->
+                                        container.voiceNoteManager.playFile(file)
+                                    }.onFailure { err ->
+                                        snackbar.showSnackbar(err.message ?: "Unable to play")
+                                    }
+                                }
+                            }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Play (${note.voiceDurationMs / 1000}s)")
+                            }
+                        }
+                    }
+                    if (editingNoteText != null) {
+                        OutlinedTextField(value = editingNoteText!!, onValueChange = { editingNoteText = it }, label = { Text("Edit note") })
+                        Button(onClick = {
+                            val newTxt = editingNoteText.orEmpty()
+                            editingNoteText = null
+                            if (gid != null) {
+                                scope.launch {
+                                    container.syncManager.queueUpsertItem(
+                                        gid,
+                                        SharedGroupItem(
+                                            id = note.id,
+                                            kind = note.kind,
+                                            author = note.author,
+                                            createdAt = note.createdAt,
+                                            updatedAt = System.currentTimeMillis(),
+                                            text = newTxt,
+                                            color = note.color
+                                        )
+                                    )
+                                    container.syncManager.syncGroup(gid)
+                                }
+                            }
+                        }) { Text("Save Edit") }
+                    } else if (note.text.isNotBlank()) {
+                        Text(note.text)
+                    }
+
+                    if (note.author == auth.username && gid != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(onClick = { editingNoteText = note.text }) { Text("Edit") }
+                            TextButton(onClick = {
+                                expandedSharedNote = null
+                                scope.launch {
+                                    container.syncManager.queueDeleteItem(gid, note.id, note.voiceDriveFileId)
+                                    container.syncManager.syncGroup(gid)
+                                }
+                            }) { Text("Delete") }
+                        }
+                    }
+
+                    Text("Comments (${comments.size})", style = MaterialTheme.typography.labelLarge)
+                    comments.forEach { c ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(c.author, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                                Text(c.text, style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (c.author == auth.username && gid != null) {
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        container.syncManager.queueDeleteItem(gid, c.id)
+                                        container.syncManager.syncGroup(gid)
+                                    }
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete comment")
+                                }
+                            }
+                        }
+                    }
+
+                    if (gid != null && auth.isSignedIn) {
+                        OutlinedTextField(
+                            value = replyText,
+                            onValueChange = { replyText = it },
+                            label = { Text("Reply") },
+                            singleLine = true
+                        )
+                        Button(enabled = replyText.isNotBlank(), onClick = {
+                            val txt = replyText.trim()
+                            replyText = ""
+                            scope.launch {
+                                val now = System.currentTimeMillis()
+                                container.syncManager.queueUpsertItem(
+                                    gid,
+                                    SharedGroupItem(
+                                        id = UUID.randomUUID().toString(),
+                                        kind = "comment",
+                                        parentItemId = note.id,
+                                        author = auth.username,
+                                        createdAt = now,
+                                        updatedAt = now,
+                                        text = txt
+                                    )
+                                )
+                                container.syncManager.syncGroup(gid)
+                            }
+                        }) { Text("Send Reply") }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { expandedSharedNote = null }) { Text("Close") }
+            }
+        )
+    }
+
+    // Typography & Theme Bottom Sheet
+    if (showTypographySheet) {
+        ModalBottomSheet(onDismissRequest = { showTypographySheet = false }) {
+            TypographySheetContent(
+                docType = doc.type,
+                prefs = prefs,
+                onUpdate = { transform -> scope.launch { container.settings.updateReaderPreferences(transform) } }
+            )
+        }
+    }
+
+    // Annotations & Unplaced List Bottom Sheet
+    if (showAnnotationsSheet) {
+        ModalBottomSheet(onDismissRequest = { showAnnotationsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Annotations (${decodedAnnotations.count { !it.deleted }})", style = MaterialTheme.typography.titleMedium)
+                if (unplacedCount > 0) {
+                    Text(
+                        "$unplacedCount unplaced annotation(s) kept safely after document update.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(decodedAnnotations.filter { !it.deleted }, key = { it.id }) { ann ->
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    if (ann.isUnplaced) {
+                                        Text("Unplaced", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    Text("\"${ann.anchor.quotedText.take(90)}\"", style = MaterialTheme.typography.bodySmall)
+                                    if (ann.noteText.isNotBlank()) {
+                                        Text(ann.noteText, style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                    if (ann.voiceNoteFileName != null) {
+                                        TextButton(onClick = {
+                                            val f = container.companionManager.localVoiceFileFor(doc.id, ann.voiceNoteFileName)
+                                            container.voiceNoteManager.playFile(f)
+                                        }) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                            Text("Play Voice (${ann.voiceDurationMs / 1000}s)")
+                                        }
+                                    }
+                                }
+                                IconButton(onClick = {
+                                    scope.launch {
+                                        container.db.annotationDao().upsert(ann.copy(deleted = true, updatedAt = System.currentTimeMillis()).toEntity(json))
+                                        container.companionManager.syncDocumentPackage(container.db, doc.id)
+                                    }
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Delete")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Group Progress & Sharing Sheet
+    if (showGroupSheet) {
+        ModalBottomSheet(onDismissRequest = { showGroupSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (activeGroup == null) {
+                    Text("No reading group linked to this document.", style = MaterialTheme.typography.titleMedium)
+                    Text("Open Friends → Groups to create or join a group for this book.", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    val members = remember(activeGroup.membersJson) {
+                        runCatching { json.decodeFromString<List<GroupMemberInfo>>(activeGroup.membersJson) }.getOrDefault(emptyList())
+                    }
+                    val shareOn = groupShareMap[activeGroup.groupId] ?: false
+                    Text("Group: ${activeGroup.title}", style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Auto-share new text notes (starts off)", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        Switch(checked = shareOn, onCheckedChange = {
+                            scope.launch { container.settings.setGroupAutoShareNotes(activeGroup.groupId, it) }
+                        })
+                    }
+                    Text("Member Progress", style = MaterialTheme.typography.labelLarge)
+                    members.forEach { m ->
+                        Text("${m.username}: ${(m.progress * 100).toInt()}% ${m.progressLabel}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(onClick = {
+                        scope.launch {
+                            container.syncManager.syncGroup(activeGroup.groupId, position.progress, position.progressLabel)
+                            snackbar.showSnackbar("Group synced")
+                        }
+                    }) {
+                        Text("Sync Now")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TypographySheetContent(
+    docType: DocumentType,
+    prefs: ReaderPreferences,
+    onUpdate: ((ReaderPreferences) -> ReaderPreferences) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text("Reader Appearance", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ThemePreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = prefs.themePreset == preset,
+                    onClick = { onUpdate { it.copy(themePreset = preset) } },
+                    label = { Text(preset.name.lowercase().replace('_', ' ')) }
+                )
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReadingMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = prefs.readingMode == mode,
+                    onClick = { onUpdate { it.copy(readingMode = mode) } },
+                    label = { Text(mode.name.lowercase()) }
+                )
+            }
+        }
+
+        if (docType == DocumentType.PDF) {
+            Text("PDF Fit & Filters", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PdfFitMode.entries.forEach { fit ->
+                    FilterChip(
+                        selected = prefs.pdfFitMode == fit,
+                        onClick = { onUpdate { it.copy(pdfFitMode = fit) } },
+                        label = { Text(fit.name.lowercase().replace('_', ' ')) }
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                PdfColorFilter.entries.forEach { filter ->
+                    FilterChip(
+                        selected = prefs.pdfColorFilter == filter,
+                        onClick = { onUpdate { it.copy(pdfColorFilter = filter) } },
+                        label = { Text(filter.name.lowercase().replace('_', ' ')) }
+                    )
+                }
+            }
+            Text("Margin Crop: ${(prefs.pdfMarginCrop * 100).toInt()}%")
+            Slider(
+                value = prefs.pdfMarginCrop,
+                onValueChange = { v -> onUpdate { it.copy(pdfMarginCrop = v) } },
+                valueRange = 0f..0.25f
+            )
+        } else {
+            Text("Font Family", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(
+                    "serif" to "Georgia",
+                    "times" to "Times New Roman",
+                    "garamond" to "Garamond",
+                    "sans" to "Sans",
+                    "arial" to "Arial",
+                    "mono" to "Mono"
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = prefs.fontFamily == key,
+                        onClick = { onUpdate { it.copy(fontFamily = key) } },
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextAlignment.entries.forEach { al ->
+                    FilterChip(
+                        selected = prefs.alignment == al,
+                        onClick = { onUpdate { it.copy(alignment = al) } },
+                        label = { Text(al.name.lowercase()) }
+                    )
+                }
+            }
+            Text("Font Size: ${prefs.fontSizeSp.toInt()} sp")
+            Slider(value = prefs.fontSizeSp, onValueChange = { v -> onUpdate { it.copy(fontSizeSp = v) } }, valueRange = 12f..32f)
+            Text("Line Spacing: ${"%.2f".format(prefs.lineHeightMultiplier)}")
+            Slider(value = prefs.lineHeightMultiplier, onValueChange = { v -> onUpdate { it.copy(lineHeightMultiplier = v) } }, valueRange = 1.1f..2.2f)
+            Text("Paragraph Spacing: ${prefs.paragraphSpacingDp.toInt()} dp")
+            Slider(value = prefs.paragraphSpacingDp, onValueChange = { v -> onUpdate { it.copy(paragraphSpacingDp = v) } }, valueRange = 4f..28f)
+            Text("Margins: ${prefs.marginHorizontalDp.toInt()} dp")
+            Slider(value = prefs.marginHorizontalDp, onValueChange = { v -> onUpdate { it.copy(marginHorizontalDp = v) } }, valueRange = 8f..48f)
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun MarkdownReaderView(
+    file: File,
+    prefs: ReaderPreferences,
+    annotations: List<AnnotationItem>,
+    sharedItems: List<SharedItemEntity>,
+    initialSearchQuery: String?,
+    onTapSurface: () -> Unit,
+    onProgressChanged: (Double) -> Unit,
+    onTextSelected: (String, ParsedMarkdown) -> Unit,
+    onTapSharedDots: (String) -> Unit
+) {
+    val raw = remember(file.absolutePath) { if (file.exists()) file.readText() else "# Missing file" }
+    val parsed = remember(raw) { MarkdownEngine.parse(raw) }
+    val json = remember { Json { ignoreUnknownKeys = true } }
+
+    val sharedDots = remember(sharedItems) {
+        val grouped = mutableMapOf<String, MutableSet<String>>()
+        sharedItems.filter { !it.deleted && (it.kind == "note" || it.kind == "voice") }.forEach { item ->
+            val anchor = item.anchorJson?.let { runCatching { json.decodeFromString(DocumentAnchor.serializer(), it) }.getOrNull() }
+            val q = anchor?.quotedText?.trim().orEmpty()
+            if (q.isNotEmpty()) {
+                grouped.getOrPut(q) { mutableSetOf() }.add(item.author)
+            }
+        }
+        grouped.mapValues { it.value.size }
+    }
+
+    val html = remember(parsed, prefs, annotations, sharedDots) {
+        MarkdownEngine.buildStyledHtml(parsed, prefs, annotations, sharedDots)
+    }
+
+    var lastReportedSelection by remember { mutableStateOf("") }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                settings.javaScriptEnabled = true
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        if (!initialSearchQuery.isNullOrBlank()) {
+                            view?.findAllAsync(initialSearchQuery)
+                        }
+                    }
+                }
+                addJavascriptInterface(
+                    object {
+                        @JavascriptInterface
+                        fun onSelectionChanged(text: String) {
+                            val trimmed = text.trim()
+                            if (trimmed.length >= 2 && trimmed != lastReportedSelection) {
+                                lastReportedSelection = trimmed
+                                post { onTextSelected(trimmed, parsed) }
+                            }
+                        }
+
+                        @JavascriptInterface
+                        fun onDotTap(quote: String) {
+                            post { onTapSharedDots(quote) }
+                        }
+
+                        @JavascriptInterface
+                        fun onSurfaceTap() {
+                            post { onTapSurface() }
+                        }
+                    },
+                    "PapyrusBridge"
+                )
+                setOnScrollChangeListener { v, _, scrollY, _, _ ->
+                    val contentH = (contentHeight * scale).toInt().coerceAtLeast(1)
+                    val maxScroll = (contentH - v.height).coerceAtLeast(1)
+                    val prog = (scrollY.toDouble() / maxScroll.toDouble()).coerceIn(0.0, 1.0)
+                    onProgressChanged(prog)
+                }
+            }
+        },
+        update = { webView ->
+            webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null)
+        }
+    )
+}
+
+@Composable
+private fun PdfReaderView(
+    file: File,
+    prefs: ReaderPreferences,
+    initialPage: Int,
+    annotations: List<AnnotationItem>,
+    sharedItems: List<SharedItemEntity>,
+    onTapSurface: () -> Unit,
+    onPageChanged: (Int, Int) -> Unit,
+    onSelectionAnchor: (DocumentAnchor) -> Unit,
+    onTapSharedDots: (String) -> Unit
+) {
+    var totalPages by remember { mutableIntStateOf(1) }
+    var pageIndex by remember(file.absolutePath) { mutableIntStateOf(initialPage.coerceAtLeast(0)) }
+    var bitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pageText by remember { mutableStateOf<PdfPageText?>(null) }
+    var selectionStartWord by remember { mutableStateOf<Int?>(null) }
+    var selectionEndWord by remember { mutableStateOf<Int?>(null) }
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    val json = remember { Json { ignoreUnknownKeys = true } }
+
+    LaunchedEffect(file.absolutePath) {
+        if (file.exists()) {
+            totalPages = PdfEngine.getPageCount(file).coerceAtLeast(1)
+            pageIndex = pageIndex.coerceIn(0, totalPages - 1)
+        }
+    }
+
+    LaunchedEffect(file.absolutePath, pageIndex) {
+        if (file.exists()) {
+            bitmap = PdfEngine.renderPageBitmap(file, pageIndex)
+            pageText = PdfEngine.extractPageWords(file, pageIndex)
+            selectionStartWord = null
+            selectionEndWord = null
+            onPageChanged(pageIndex, totalPages)
+        }
+    }
+
+    val colorFilter = remember(prefs.pdfColorFilter) {
+        when (prefs.pdfColorFilter) {
+            PdfColorFilter.NONE -> null
+            PdfColorFilter.SEPIA -> ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        0.95f, 0f, 0f, 0f, 10f,
+                        0f, 0.88f, 0f, 0f, 5f,
+                        0f, 0f, 0.72f, 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            PdfColorFilter.INVERT_AMOLED -> ColorFilter.colorMatrix(
+                ColorMatrix(
+                    floatArrayOf(
+                        -1f, 0f, 0f, 0f, 255f,
+                        0f, -1f, 0f, 0f, 255f,
+                        0f, 0f, -1f, 0f, 255f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+            PdfColorFilter.LOW_CONTRAST -> ColorFilter.colorMatrix(
+                ColorMatrix().apply { setToSaturation(0.75f) }
+            )
+        }
+    }
+
+    val pageAnns = remember(annotations, pageIndex) {
+        annotations.filter { !it.deleted && !it.isUnplaced && it.anchor.pdfPage == pageIndex }
+    }
+    val pageShared = remember(sharedItems, pageIndex) {
+        sharedItems.filter { !it.deleted && (it.kind == "note" || it.kind == "voice") }
+            .mapNotNull { item ->
+                val a = item.anchorJson?.let { runCatching { json.decodeFromString(DocumentAnchor.serializer(), it) }.getOrNull() }
+                if (a?.pdfPage == pageIndex) item to a else null
+            }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        val bmp = bitmap
+        if (bmp != null) {
+            val cropScale = 1f / (1f - prefs.pdfMarginCrop * 2f).coerceAtLeast(0.4f)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, panDelta, zoomDelta, _ ->
+                            zoom = (zoom * zoomDelta).coerceIn(1f, 4f)
+                            pan = if (zoom > 1.02f) pan + panDelta else Offset.Zero
+                        }
+                    }
+                    .pointerInput(pageText) {
+                        detectTapGestures(
+                            onTap = { onTapSurface() },
+                            onLongPress = { offset ->
+                                val pt = pageText ?: return@detectTapGestures
+                                val nx = offset.x / size.width.toFloat()
+                                val ny = offset.y / size.height.toFloat()
+                                val word = PdfEngine.findWordAt(pt.words, nx, ny)
+                                if (word != null) {
+                                    val prevStart = selectionStartWord
+                                    if (prevStart == null) {
+                                        selectionStartWord = word.wordIndex
+                                        selectionEndWord = word.wordIndex
+                                    } else {
+                                        selectionEndWord = word.wordIndex
+                                        val anchor = PdfEngine.buildSelectionAnchor(pt, prevStart, word.wordIndex, totalPages)
+                                        if (anchor != null) onSelectionAnchor(anchor)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .graphicsLayer(
+                        scaleX = zoom * cropScale,
+                        scaleY = zoom * cropScale,
+                        translationX = pan.x,
+                        translationY = pan.y
+                    )
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "PDF Page ${pageIndex + 1}",
+                    contentScale = if (prefs.pdfFitMode == PdfFitMode.FIT_PAGE) ContentScale.Fit else ContentScale.FillWidth,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    pageAnns.forEach { ann ->
+                        val c = Color(ann.color.argb)
+                        ann.anchor.pdfRects.forEach { r ->
+                            drawRect(
+                                color = c,
+                                topLeft = Offset(r.left * size.width, r.top * size.height),
+                                size = Size((r.right - r.left) * size.width, (r.bottom - r.top) * size.height)
+                            )
+                        }
+                    }
+                    val s = selectionStartWord
+                    val e = selectionEndWord
+                    val pt = pageText
+                    if (s != null && e != null && pt != null) {
+                        val lo = minOf(s, e).coerceIn(0, pt.words.lastIndex)
+                        val hi = maxOf(s, e).coerceIn(lo, pt.words.lastIndex)
+                        PdfEngine.mergeLineRects(pt.words.subList(lo, hi + 1)).forEach { r ->
+                            drawRect(
+                                color = Color(0x553B82F6),
+                                topLeft = Offset(r.left * size.width, r.top * size.height),
+                                size = Size((r.right - r.left) * size.width, (r.bottom - r.top) * size.height)
+                            )
+                        }
+                    }
+                }
+                // Orange shared-note dots with >= 48dp touch targets
+                val groupedByQuote = pageShared.groupBy { it.second.quotedText }
+                groupedByQuote.forEach { (quote, list) ->
+                    val rect = list.first().second.pdfRects.firstOrNull() ?: return@forEach
+                    val dotCount = list.map { it.first.author }.distinct().size.coerceIn(1, 3)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(
+                                    start = ((rect.left * 340f).coerceIn(0f, 300f)).dp,
+                                    top = ((rect.top * 540f - 18f).coerceIn(0f, 520f)).dp
+                                )
+                                .size(48.dp)
+                                .clickable { onTapSharedDots(quote) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                repeat(dotCount) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFFF97316))
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Page Turn Edge Buttons (subtle, calm)
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(enabled = pageIndex > 0, onClick = { pageIndex -= 1 }) {
+                Icon(Icons.Default.ChevronLeft, contentDescription = "Previous page")
+            }
+            Text("${pageIndex + 1} / $totalPages", style = MaterialTheme.typography.labelMedium)
+            IconButton(enabled = pageIndex < totalPages - 1, onClick = { pageIndex += 1 }) {
+                Icon(Icons.Default.ChevronRight, contentDescription = "Next page")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalReadiumApi::class)
+@Composable
+private fun EpubReaderView(
+    container: AppContainer,
+    file: File,
+    prefs: ReaderPreferences,
+    initialLocatorJson: String?,
+    annotations: List<AnnotationItem>,
+    onTapSurface: () -> Unit,
+    onLocatorChanged: (Locator) -> Unit,
+    onSelectionAnchor: (DocumentAnchor) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var publication by remember { mutableStateOf<Publication?>(null) }
+    var openError by remember { mutableStateOf<String?>(null) }
+    var navigatorFragment by remember { mutableStateOf<EpubNavigatorFragment?>(null) }
+    val fragmentContainerId = remember { ViewGroup.generateViewId() }
+
+    LaunchedEffect(file.absolutePath) {
+        openError = null
+        if (!file.exists()) {
+            openError = "EPUB file not found in local cache."
+            return@LaunchedEffect
+        }
+        val res = container.readiumEngine.openPublication(file)
+        res.onSuccess { publication = it }
+            .onFailure { openError = it.message ?: "Unable to open EPUB." }
+    }
+
+    DisposableEffect(publication, fragmentContainerId) {
+        val pub = publication
+        onDispose {
+            val activity = context as? FragmentActivity
+            val fm = activity?.supportFragmentManager
+            val existing = fm?.findFragmentById(fragmentContainerId)
+            if (existing != null && fm != null && !fm.isStateSaved) {
+                fm.beginTransaction().remove(existing).commitNowAllowingStateLoss()
+            }
+            navigatorFragment = null
+            pub?.close()
+        }
+    }
+
+    LaunchedEffect(prefs, navigatorFragment) {
+        navigatorFragment?.submitPreferences(container.readiumEngine.toReadiumPreferences(prefs))
+    }
+
+    LaunchedEffect(annotations, navigatorFragment) {
+        val nav = navigatorFragment ?: return@LaunchedEffect
+        val decos = annotations.filter { !it.deleted && !it.isUnplaced }.mapNotNull { ann ->
+            val loc = container.readiumEngine.parseLocator(ann.anchor.epubLocatorJson) ?: return@mapNotNull null
+            Decoration(
+                id = ann.id,
+                locator = loc,
+                style = Decoration.Style.Highlight(tint = ann.color.argb.toInt(), isActive = false)
+            )
+        }
+        nav.applyDecorations(decos, "highlights")
+    }
+
+    val pub = publication
+    if (openError != null) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Text(openError!!, color = MaterialTheme.colorScheme.error)
+        }
+        return
+    }
+    if (pub == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Opening EPUB...")
+        }
+        return
+    }
+
+    var containerView by remember { mutableStateOf<FragmentContainerView?>(null) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                FragmentContainerView(ctx).apply {
+                    id = fragmentContainerId
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    containerView = this
+                }
+            }
+        )
+
+        LaunchedEffect(pub, containerView) {
+            val view = containerView ?: return@LaunchedEffect
+            val activity = context as? FragmentActivity ?: return@LaunchedEffect
+            val fm = activity.supportFragmentManager
+            val parsedLocator = container.readiumEngine.parseLocator(initialLocatorJson)?.takeIf { loc ->
+                pub.readingOrder.any { it.href.toString() == loc.href.toString() }
+            }
+            val factory = EpubNavigatorFactory(pub).createFragmentFactory(
+                initialLocator = parsedLocator,
+                initialPreferences = container.readiumEngine.toReadiumPreferences(prefs)
+            )
+            fm.fragmentFactory = factory
+            view.post {
+                if (!view.isAttachedToWindow || fm.isDestroyed) return@post
+                val existing = fm.findFragmentById(fragmentContainerId) as? EpubNavigatorFragment
+                val frag = existing ?: (factory.instantiate(
+                    activity.classLoader,
+                    EpubNavigatorFragment::class.java.name
+                ) as EpubNavigatorFragment).also {
+                    fm.beginTransaction().replace(fragmentContainerId, it).commitNowAllowingStateLoss()
+                }
+                navigatorFragment = frag
+            }
+        }
+
+        LaunchedEffect(navigatorFragment) {
+            val frag = navigatorFragment ?: return@LaunchedEffect
+            frag.currentLocator.collect { loc ->
+                onLocatorChanged(loc)
+            }
+        }
+
+        // Subtle controls trigger & Readium selection capture button
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(onClick = onTapSurface) {
+                Text("Menu")
+            }
+            Button(onClick = {
+                scope.launch {
+                    val sel = navigatorFragment?.currentSelection()
+                    if (sel != null) {
+                        val loc = sel.locator
+                        val quote = loc.text.highlight.orEmpty()
+                        val anchor = DocumentAnchor(
+                            docType = DocumentType.EPUB,
+                            epubLocatorJson = loc.toJSON().toString(),
+                            epubHref = loc.href.toString(),
+                            epubProgression = loc.locations.totalProgression,
+                            quotedText = quote,
+                            prefixContext = loc.text.before.orEmpty(),
+                            suffixContext = loc.text.after.orEmpty(),
+                            progression = loc.locations.totalProgression ?: 0.0
+                        )
+                        navigatorFragment?.clearSelection()
+                        onSelectionAnchor(anchor)
+                    }
+                }
+            }) {
+                Text("Annotate Selection")
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceRecorderDialog(
+    container: AppContainer,
+    docId: String,
+    canShareToGroup: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (file: File, durationMs: Long, sizeBytes: Long, caption: String, confirmShare: Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    var hasPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        hasPermission = granted
+    }
+
+    var isRecording by remember { mutableStateOf(false) }
+    var isPaused by remember { mutableStateOf(false) }
+    var recorded by remember { mutableStateOf<com.papyrus.app.audio.RecordedVoiceResult?>(null) }
+    var elapsedMs by remember { mutableLongStateOf(0L) }
+    var caption by remember { mutableStateOf("") }
+    var wantShare by remember { mutableStateOf(false) }
+    var confirmShareStep by remember { mutableStateOf(false) }
+
+    val targetFile = remember(docId) {
+        container.companionManager.localVoiceFileFor(docId, "voice_${UUID.randomUUID()}.m4a")
+    }
+
+    LaunchedEffect(isRecording, isPaused) {
+        while (isRecording) {
+            elapsedMs = container.voiceNoteManager.currentElapsedMs()
+            delay(250)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            container.voiceNoteManager.release()
+            onDismiss()
+        },
+        title = { Text("Voice Note (max 2 min / 500 KB)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!hasPermission) {
+                    Text("Microphone permission is needed to record a voice note.")
+                    Button(onClick = { permLauncher.launch(Manifest.permission.RECORD_AUDIO) }) {
+                        Text("Grant Microphone Permission")
+                    }
+                } else {
+                    Text("Elapsed: ${elapsedMs / 1000}s / 120s", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!isRecording && recorded == null) {
+                            Button(onClick = {
+                                container.voiceNoteManager.startRecording(targetFile)
+                                isRecording = true
+                                isPaused = false
+                            }) {
+                                Icon(Icons.Default.Mic, contentDescription = null)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Record")
+                            }
+                        } else if (isRecording) {
+                            OutlinedButton(onClick = {
+                                if (isPaused) {
+                                    container.voiceNoteManager.resumeRecording()
+                                    isPaused = false
+                                } else {
+                                    container.voiceNoteManager.pauseRecording()
+                                    isPaused = true
+                                }
+                            }) {
+                                Icon(if (isPaused) Icons.Default.PlayArrow else Icons.Default.Pause, contentDescription = null)
+                                Text(if (isPaused) "Resume" else "Pause")
+                            }
+                            Button(onClick = {
+                                recorded = container.voiceNoteManager.stopRecording()
+                                isRecording = false
+                                isPaused = false
+                            }) {
+                                Icon(Icons.Default.Stop, contentDescription = null)
+                                Text("Stop")
+                            }
+                        } else if (recorded != null) {
+                            OutlinedButton(onClick = {
+                                container.voiceNoteManager.playFile(recorded!!.file)
+                            }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Text("Preview (${recorded!!.sizeBytes / 1024} KB)")
+                            }
+                            TextButton(onClick = {
+                                container.voiceNoteManager.stopPlayback()
+                                recorded?.file?.delete()
+                                recorded = null
+                                elapsedMs = 0L
+                            }) { Text("Re-record") }
+                        }
+                    }
+
+                    OutlinedTextField(value = caption, onValueChange = { caption = it }, label = { Text("Optional caption") })
+                    if (canShareToGroup) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Share this voice note with group?", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = wantShare, onCheckedChange = { wantShare = it })
+                        }
+                    }
+                    if (confirmShareStep) {
+                        Text(
+                            "Confirm: Voice notes are uploaded privately to the group's Drive folder so members can play them.",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val rec = recorded
+            Button(
+                enabled = rec != null,
+                onClick = {
+                    if (rec == null) return@Button
+                    if (wantShare && !confirmShareStep) {
+                        confirmShareStep = true
+                    } else {
+                        onSave(rec.file, rec.durationMs, rec.sizeBytes, caption.trim(), wantShare)
+                    }
+                }
+            ) {
+                Text(if (wantShare && !confirmShareStep) "Review & Share" else "Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                container.voiceNoteManager.release()
+                targetFile.delete()
+                onDismiss()
+            }) { Text("Delete & Close") }
+        }
+    )
+}

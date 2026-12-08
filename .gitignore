@@ -1,0 +1,15 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local environment
+local.properties
+.idea/
+*.iml
+.DS_Store
+
+# Built APKs (Papyrus.apk exceeds GitHub's 100 MB file limit)
+*.apk
+*.aab
