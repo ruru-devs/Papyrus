@@ -38,7 +38,7 @@ compose.desktop {
         buildTypes.release.proguard {
             version.set("7.6.1")
             isEnabled.set(true)
-            optimize.set(true)
+            optimize.set(false)
             configurationFiles.from(project.file("proguard-rules.pro"))
         }
         nativeDistributions {
